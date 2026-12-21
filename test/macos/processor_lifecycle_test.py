@@ -144,7 +144,7 @@ def main():
             receivers = request('/api/receivers/discover', 'POST', {},
                                 intent='receiver-discovery-v2')
             discovered = {item['type']: item for item in receivers['receivers']}
-            assert set(discovered) == {'RspDuo', 'Usrp', 'HackRF', 'Kraken', 'Cr8'}
+            assert set(discovered) == {'RspDuo', 'Usrp', 'HackRF', 'Kraken', 'Cr8', 'NetworkIQ'}
             assert {name for name, item in discovered.items()
                     if item['capabilities']['liveCompiled']} == expected
             if args.standalone:

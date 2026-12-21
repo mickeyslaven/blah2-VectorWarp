@@ -24,7 +24,16 @@ struct ModuleSpec {
   bool compiled;
   const char* remedy;
 };
-const std::array<ModuleSpec, 4> modules{{
+const std::array<ModuleSpec, 4 + BLAH2_ENABLE_NETWORKIQ> modules{{
+#if BLAH2_ENABLE_NETWORKIQ
+  {"NetworkIQ", "blah2-receiver-networkiq"
+#if defined(__APPLE__)
+    ".dylib"
+#else
+    ".so"
+#endif
+    , true, "Install the matching Network IQ module and ZeroMQ runtime."},
+#endif
   {"Usrp", "blah2-receiver-usrp"
 #if defined(__APPLE__)
     ".dylib"
@@ -172,13 +181,15 @@ ReceiverSource load_receiver(const std::string& receiver,
     }
     const char* (*startupReceipt)(const Source*) noexcept = nullptr;
     const char* (*health)(const Source*) noexcept = nullptr;
-    if (receiver == "RspDuo" || receiver == "Usrp" || receiver == "HackRF" || receiver == "Cr8") {
-      const char* startupSymbol = receiver == "RspDuo" ?
+    if (receiver == "RspDuo" || receiver == "Usrp" || receiver == "HackRF" || receiver == "Cr8" || receiver == "NetworkIQ") {
+      const char* startupSymbol = receiver == "NetworkIQ" ?
+        "blah2_networkiq_startup_receipt_json_v1" : receiver == "RspDuo" ?
         "blah2_rspduo_startup_receipt_json_v1" : receiver == "Usrp" ?
         "blah2_usrp_startup_receipt_json_v1" : receiver == "HackRF" ?
         "blah2_hackrf_startup_receipt_json_v1" :
         "blah2_cr8_startup_receipt_json_v1";
-      const char* healthSymbol = receiver == "RspDuo" ?
+      const char* healthSymbol = receiver == "NetworkIQ" ?
+        "blah2_networkiq_health_json_v1" : receiver == "RspDuo" ?
         "blah2_rspduo_health_json_v1" : receiver == "Usrp" ?
         "blah2_usrp_health_json_v1" : receiver == "HackRF" ?
         "blah2_hackrf_health_json_v1" :

@@ -83,6 +83,11 @@ node "$SOURCE_DIR/script/check-node-version.js" || die 'a patched supported Node
 for file in CMakeLists.txt lib/vcpkg.json api/package.json html/index.html; do
   [[ -f "$SOURCE_DIR/$file" ]] || die "source file is missing: $file"
 done
+ENABLE_NETWORKIQ=OFF
+if [[ ,$COMPILED_RECEIVERS, == *,NetworkIQ,* ]]; then
+  ENABLE_NETWORKIQ=ON
+  pkg-config --atleast-version=4.3 libzmq || die 'Network IQ requires libzmq 4.3 or later'
+fi
 pkg-config --exists fftw3 || die 'FFTW3 development files are required'
 pkg-config --exists armadillo || die 'Armadillo development files are required'
 
@@ -210,6 +215,7 @@ cmake_args=(
   -DBLAH2_KRAKEN_ONLY="$KRAKEN_ONLY" -DBLAH2_GPU="$GPU"
   -DBLAH2_ENABLE_RSPDUO="$ENABLE_RSPDUO"
   -DBLAH2_LOCAL_BUILD_RSPDUO="$LOCAL_BUILD_RSPDUO"
+  -DBLAH2_ENABLE_NETWORKIQ="$ENABLE_NETWORKIQ"
   -DBLAH2_ENABLE_USRP="$ENABLE_USRP"
   -DBLAH2_ENABLE_HACKRF="$ENABLE_HACKRF"
   -DCMAKE_TOOLCHAIN_FILE="$DEPS_DIR/vcpkg/scripts/buildsystems/vcpkg.cmake"
@@ -239,6 +245,7 @@ if $RUN_TESTS; then
     say "would stage production binaries from $STAGE_BIN_DIR into $ARTIFACT_TMP/bin"
   else
     production_bins=(blah2)
+    if [[ $ENABLE_NETWORKIQ == ON ]]; then production_bins+=(blah2-iq-send); fi
     for lib in "$STAGE_BIN_DIR"/libblah2-capture-core.so*; do
       [[ -e $lib || -L $lib ]] && production_bins+=("$(basename "$lib")")
     done

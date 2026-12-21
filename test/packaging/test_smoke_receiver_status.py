@@ -28,7 +28,7 @@ def report(compiled: set[str], *, local_buildable: bool = False, rsp_loadable: b
         {"receiver": name, "compiled": name in compiled,
          "moduleLoadable": rsp_loadable if name == "RspDuo" and name in compiled else name in compiled,
          "localBuildable": local_buildable if name == "RspDuo" else False}
-        for name in ("Kraken", "RspDuo", "Usrp", "HackRF", "Cr8")
+        for name in ("Kraken", "RspDuo", "Usrp", "HackRF", "Cr8", "NetworkIQ")
     ]}
 
 
@@ -41,25 +41,25 @@ class SmokeReceiverStatusTest(unittest.TestCase):
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
 
     def test_accepts_stable_with_missing_optional_sdrplay_runtime(self):
-        self.check(report({"Kraken", "Usrp", "HackRF"}, local_buildable=True), "Usrp,HackRF,Kraken", 0, "RspDuo")
+        self.check(report({"Kraken", "Usrp", "HackRF", "NetworkIQ"}, local_buildable=True), "Usrp,HackRF,Kraken,NetworkIQ", 0, "RspDuo")
 
     def test_accepts_open_test_with_uncompiled_sdrplay_profile(self):
-        self.check(report({"Kraken", "Usrp", "HackRF"}), "Usrp,HackRF,Kraken", 0)
+        self.check(report({"Kraken", "Usrp", "HackRF", "NetworkIQ"}), "Usrp,HackRF,Kraken,NetworkIQ", 0)
 
     def test_rejects_wrong_compiled_flag_duplicate_extra_or_missing_profile(self):
-        wrong = report({"Kraken", "Usrp", "HackRF"})
+        wrong = report({"Kraken", "Usrp", "HackRF", "NetworkIQ"})
         wrong["receivers"][1]["compiled"] = True
-        noncompiled_loadable = report({"Kraken", "Usrp", "HackRF"})
+        noncompiled_loadable = report({"Kraken", "Usrp", "HackRF", "NetworkIQ"})
         noncompiled_loadable["receivers"][1]["moduleLoadable"] = True
-        duplicate = report({"Kraken", "Usrp", "HackRF"})
+        duplicate = report({"Kraken", "Usrp", "HackRF", "NetworkIQ"})
         duplicate["receivers"][3]["receiver"] = "Kraken"
-        extra = report({"Kraken", "Usrp", "HackRF"})
+        extra = report({"Kraken", "Usrp", "HackRF", "NetworkIQ"})
         extra["receivers"][3]["receiver"] = "Airspy"
-        missing = report({"Kraken", "Usrp", "HackRF"})
+        missing = report({"Kraken", "Usrp", "HackRF", "NetworkIQ"})
         missing["receivers"] = missing["receivers"][:-1]
         for payload in (wrong, noncompiled_loadable, duplicate, extra, missing):
             with self.subTest(payload=payload):
-                self.check(payload, "Usrp,HackRF,Kraken", 1)
+                self.check(payload, "Usrp,HackRF,Kraken,NetworkIQ", 1)
 
 
 if __name__ == "__main__":

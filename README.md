@@ -44,6 +44,7 @@ recording, replay, receiver setup, and a 3D airspace map.
 
 ### Arrays and receivers
 
+- [Network IQ](docs/NETWORK_IQ.md) accepts paired GNU Radio streams or a separate USRP acquisition sender in full builds. Raw input uses an automatic startup check.
 - Coherent multi-channel array support: five-channel KrakenSDR Suite V2 (2–5 channels) and Dragon Labs CR-8 (8 channels) — experimental support. Please contact the VectorWarp developers if you encounter any issues.
 - Visual array designer for circular, linear, cross, dedicated-reference, and
   custom layouts.
@@ -98,7 +99,7 @@ recording, replay, receiver setup, and a 3D airspace map.
 
 ## Current development highlights
 
-Current development builds (`v0.1.61` series) include:
+Current development builds (`v0.1.62` series) include:
 
 - **Wide GPU support (FP32 + FP64 Vulkan, zero `shaderFloat64` requirement):**
   the unified GPU-resident backend uses FP32 + 48-bit float-float emulated
@@ -215,6 +216,8 @@ If you use VectorWarp in research or publications, use GitHub's **Cite this repo
   author  = {Slaven, Michael},
   title   = {{VectorWarp}: GPU-Accelerated Multi-Illuminator Passive Radar Platform},
   url     = {https://github.com/mickeyslaven/blah2-VectorWarp},
+  version = {0.1.62},
+  year    = {2026},
   license = {MIT}
 }
 ```

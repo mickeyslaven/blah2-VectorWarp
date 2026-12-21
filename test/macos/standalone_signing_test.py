@@ -83,6 +83,8 @@ class SigningTest(unittest.TestCase):
         self.assertFalse(receipt['hardened_runtime_enabled'])
         self.assertEqual(receipt['applied_entitlement_sha256'], {})
         self.assertTrue((output / 'VectorWarp-local-ad-hoc.pkg').is_file())
+        self.assertIn('bin/blah2-iq-send', signer.EXECUTABLES)
+        self.assertIsNone(signer.profile('bin/blah2-iq-send'))
         signed = output / 'VectorWarp.app'
         for arch in signer.package.ARCHES:
             runtime = signed / 'Contents/Resources/runtime' / arch

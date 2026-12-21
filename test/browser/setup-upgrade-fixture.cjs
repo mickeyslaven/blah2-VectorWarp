@@ -307,7 +307,7 @@ async function runInteractions({fixture,client,evaluate,navigate,record,screensh
       throw new Error(`Unclassified visible action: ${action.key}`);
     };
     for(const [type,platform,width,options] of [['Usrp','linux',390,{}],['Kraken','linux',390,{}],['Kraken','linux',1440,{resident:true}],
-      ['RspDuo','darwin',1440,{}],['HackRF','darwin',390,{}],['Usrp','linux',390,{channelized:true}]]){
+      ['RspDuo','darwin',1440,{}],['HackRF','darwin',390,{}],['NetworkIQ','linux',390,{}],['Usrp','linux',390,{channelized:true}]]){
       await start(type,platform,width,options);await extraControls('.local-display-settings');
       for(const name of await evaluate('[...document.querySelectorAll(".config-tabs button")].map(e=>e.dataset.tab)')){
         await tab(name);
@@ -481,7 +481,7 @@ async function runInteractions({fixture,client,evaluate,navigate,record,screensh
     const runAuxControls=phase==='all'||phase==='flows';
     if(runConfigFields){
       for(const [type,platform,width,options] of [['Usrp','linux',1440,{}],['Kraken','linux',390,{}],
-        ['RspDuo','darwin',1440,{}],['HackRF','darwin',390,{}],['Kraken','linux',1440,{resident:true}],
+        ['RspDuo','darwin',1440,{}],['HackRF','darwin',390,{}],['NetworkIQ','linux',390,{}],['Kraken','linux',1440,{resident:true}],
         ['Usrp','linux',390,{channelized:true}]]){
         await start(type,platform,width,options);
         const baseline=await controls('#config-fields');
@@ -544,7 +544,7 @@ async function runInteractions({fixture,client,evaluate,navigate,record,screensh
   report.reviewControls=[];
   const receiverMatrix=async()=>{
   // Each adapter and OS capability is editable on desktop and narrow screens.
-  for(const platform of ['linux','darwin'])for(const type of ['Kraken','RspDuo','Usrp','HackRF'])for(const width of [390,1440]){
+  for(const platform of ['linux','darwin'])for(const type of ['Kraken','RspDuo','Usrp','HackRF','NetworkIQ'])for(const width of [390,1440]){
     await start(type,platform,width);await tab('capture');
     assert.equal(await evaluate(`${query('[data-path="capture.device.type"] select')}.value`),type);
     await reveal(field('capture.fc'));await text('[aria-label="Center frequency Hz"]','1');
@@ -561,7 +561,7 @@ async function runInteractions({fixture,client,evaluate,navigate,record,screensh
   }
   // Receiver switches use actual profile controls and keep every tab reachable.
   await start('Usrp','linux',390);await tab('capture');
-  for(const type of ['RspDuo','Kraken','HackRF','Usrp']){
+  for(const type of ['RspDuo','Kraken','HackRF','NetworkIQ','Usrp']){
     await select('[data-path="capture.device.type"] select',type);
     assert.equal(await evaluate(`${query('[data-path="capture.device.type"] select')}.value`),type);
   }

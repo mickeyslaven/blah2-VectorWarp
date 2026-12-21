@@ -712,8 +712,9 @@ function evaluationContract(span, timingPolicy = 'exact') {
     association_base_doppler_hz: span?.matchDopplerHz,
     eligibility_semantics: 'fresh-aircraft-presence-in-detector-searchable-delay-doppler',
     association_abstention_excludes_presence: false,
+    assignment_truth_policy: 'integrity-and-requested-projection-before-match-v1',
     product_frame_alignment_policy: 'kinematic-per-product-abstain-unaligned-accuracy-v1',
-    fallback_host_timestamp_policy: 'live-midpoint-continuous-backlog-v1'};
+    fallback_host_timestamp_policy: 'live-midpoint-per-cpi-continuous-backlog-v2'};
 }
 
 function siteDescriptor(config) {
@@ -1318,13 +1319,18 @@ function truthIntegrity(prediction, uncertaintyPolicy = null, timestamp = null, 
   return {valid: true, reason: null};
 }
 
+// Geometry retains prior results for display. Only a projection at the requested
+// epoch can compete for an association. Its original observation may be older.
+function projectedAt(prediction, timestamp) {
+  return finite(prediction.timestamp) && Math.abs(prediction.timestamp * 1000 - timestamp) <= 1;
+}
+
 function alignPredictionToFrame(prediction, requestedTimestampMs, frameTimestampMs, span) {
   if (!prediction || !finite(requestedTimestampMs) || !finite(frameTimestampMs) ||
       frameTimestampMs === requestedTimestampMs)
     return {prediction, delayAligned: true, dopplerAligned: true};
   const dt = (frameTimestampMs - requestedTimestampMs) / 1000;
-  const freshEpoch = finite(prediction.timestamp) &&
-    Math.abs(requestedTimestampMs / 1000 - prediction.timestamp) <= .001;
+  const freshEpoch = projectedAt(prediction, requestedTimestampMs);
   if (!freshEpoch || !finite(dt) || Math.abs(dt) > .1)
     return {prediction, delayAligned: false, dopplerAligned: false};
   const delayRate = finite(prediction.truth_uncertainty?.delay_rate_km_s) ?
@@ -1785,7 +1791,9 @@ class EvidenceStatistics {
         reason: typeof value?.eventTime?.reason === 'string' ?
           value.eventTime.reason.slice(0, 240) :
           'Event-time provenance is missing or not exact'};
-      if (this.timingPolicy !== 'provisional' || !provisionalEstimate) return;
+      // An ordinary replay can lack trusted observation coordinates. Keep its
+      // timing stream open without admitting provisional evidence in that case.
+      if (this.timingPolicy !== 'provisional' || !provisionalEstimate || !this.limits) return;
     }
     if (!finite(value?.timestamp) || value.captureSamplePositionAvailable !== true ||
         !Number.isSafeInteger(value.captureEpoch) ||
@@ -1926,8 +1934,9 @@ class EvidenceStatistics {
       const uncertaintyPolicy = span.truthUncertaintyPolicy;
       const timingUncertaintyS = this.timingPolicy === 'provisional' &&
         timing?.exact_event_time === false ? timing.event_time_uncertainty_s : 0;
-      const eligiblePredictions = uncertaintyPolicy ? valid.filter(([, prediction]) =>
-        truthIntegrity(prediction, uncertaintyPolicy, timestamp, span.truthProjectionPolicy).valid) : valid;
+      const eligiblePredictions = valid.filter(([, prediction]) =>
+        (!this.exactTimingRequired || projectedAt(prediction, timestamp)) &&
+        truthIntegrity(prediction, uncertaintyPolicy, timestamp, span.truthProjectionPolicy).valid);
       // Preserve the existing operational/provisional frame-alignment contract
       // for every SDR without introducing a new receiver prerequisite.
       const timingContext = frameTimestamp => ({declared: finite(timingUncertaintyS),
@@ -2238,9 +2247,11 @@ class EvidenceStatistics {
       span.truthProjectionPolicy);
     // Presence establishes exposure; covariance and alignment establish whether
     // a radar association can be credited. Abstention must not erase exposure.
-    const associationValid = integrity.valid && (!span.truthUncertaintyPolicy ||
+    const aligned = !this.exactTimingRequired || projectedAt(prediction, timestamp);
+    const associationValid = integrity.valid && aligned && (!span.truthUncertaintyPolicy ||
       uncertaintyAdmission?.valid === true);
-    const associationReason = !integrity.valid ? integrity.reason : associationValid ? null :
+    const associationReason = !integrity.valid ? integrity.reason : !aligned ?
+      'prediction-epoch-mismatch' : associationValid ? null :
       uncertaintyAdmission?.reason || 'uncertainty-admission-unavailable';
     if (!associationValid) detectedAssociation = trackedAssociation = null;
     const detectedAt = associationTimestamp(detectedAssociation);

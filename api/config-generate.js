@@ -10,7 +10,7 @@ const yaml = require('js-yaml');
 const type = process.argv[2];
 if (process.argv.length !== 3 ||
     !['Unconfigured', ...getDeviceProfiles().map(profile => profile.type)].includes(type)) {
-  console.error('Usage: node api/config-generate.js Unconfigured|Kraken|Usrp|HackRF|RspDuo');
+  console.error('Usage: node api/config-generate.js Unconfigured|Kraken|Usrp|HackRF|RspDuo|Cr8|NetworkIQ');
   process.exitCode = 2;
 } else {
   process.stdout.write(yaml.dump(type === 'Unconfigured' ? setupDefaults() :

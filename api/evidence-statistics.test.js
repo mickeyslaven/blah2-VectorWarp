@@ -67,7 +67,15 @@ assert.equal(nativeReplayLimits.frequency, 539e6);
 assert.equal(nativeReplayLimits.kmPerBin, 299792.458 / 6144000);
 assert.equal(nativeReplayLimits.delayMaxBin, 1536);
 assert.equal(limits(replayCoordinateConfig).frequency, 100e6);
-assert.equal(limits({...config, capture: {...config.capture, replay: {state: true}}}), null);
+const ordinaryReplay = {...config, capture: {...config.capture, replay: {state: true}}};
+assert.equal(limits(ordinaryReplay), null);
+const unlocatedReplay = new EvidenceStatistics(ordinaryReplay, null, {
+  filename: path.join(directory, 'unlocated.json'), timingPolicy: 'provisional'});
+unlocatedReplay.acceptTiming({timestamp: clock, captureSamplePositionAvailable: true,
+  captureEpoch: 1, captureFirstEpochSample: 0, captureEndEpochSample: 128,
+  eventTime: {source:'network_iq_relative', exact:false, estimateAvailable:true}});
+assert.equal(unlocatedReplay.recentTiming.length, 0);
+assert.equal(unlocatedReplay.eventTimeRejections, 1);
 for (const bad of [null, false, 0, -1, NaN, Infinity, '6144000'])
   assert.equal(limits(config, {...nativeReplayCoordinates, sample_rate_hz: bad}), null);
 assert.equal(limits(config, [nativeReplayCoordinates,
@@ -1282,6 +1290,7 @@ assert.notEqual(siteKey(identityConfig), siteKey(geometryEdit),
         delay: 10 + rateKmS * dt - .5 * accelHzS * 299792.458 / carrier * dt ** 2,
         doppler: doppler0 + accelHzS * dt,
         timestamp: at / 1000,
+        provenance: {projection_model: 'constant_velocity_ground_track', observation_time_offset_s: .1},
         delay_rate_km_s: rateKmS - accelHzS * 299792.458 / carrier * dt,
         doppler_rate_hz_s: accelHzS,
         frequency_hz: carrier
@@ -1344,7 +1353,8 @@ assert.notEqual(siteKey(identityConfig), siteKey(geometryEdit),
 
     // Partial rates: align only the coordinate with a valid derivative, abstain the other.
     const partialStats = new EvidenceStatistics(alignConfig, {
-      async getAt(_kind, at) { return {abc123: {delay: 10, doppler: doppler0, doppler_rate_hz_s: accelHzS, timestamp: at / 1000, frequency_hz: carrier}}; }
+      async getAt(_kind, at) { return {abc123: {delay: 10, doppler: doppler0, doppler_rate_hz_s: accelHzS,
+        provenance: {projection_model: 'identity', observation_time_offset_s: 0}, timestamp: at / 1000, frequency_hz: carrier}}; }
     }, {filename: path.join(directory, 'align-partial-rate.json'),
       now: () => baseTime, setIntervalFn() { return {unref() {}}; }, clearIntervalFn() {}});
     partialStats.acceptDetection({timestamp: baseTime + 100, delay: [10], doppler: [doppler0 + accelHzS * .1]});
@@ -1365,8 +1375,46 @@ assert.notEqual(siteKey(identityConfig), siteKey(geometryEdit),
     await staleStats.sample(baseTime);
     assert.equal(staleStats.state.accuracyLedger.detectionRangeM.n, 0);
     assert.equal(staleStats.state.accuracyLedger.detectionDopplerHz.n, 0);
-    assert.equal(staleStats.state.accuracyLedger.unalignedFrameAbstentions, 1);
+    assert.equal(staleStats.state.falseAlarmLedger.unassociatedDetections, 1);
+    assert.equal(staleStats.state.active.abc123.staleTruthFrames, 1);
     staleStats.close();
+
+    // A held display prediction must not consume a cell, break a near tie
+    // between valid products, or count as a missed association.
+    for (const [caseId, skew, competing, invalidSource] of [
+      ['fresh', 0, false], ['cached', -500, false], ['past', -500, true],
+      ['future', 500, true], ['missing', 0, true, true]
+    ]) {
+      const old = {...truthAt(baseTime), timestamp: (baseTime + skew) / 1000};
+      if (invalidSource) delete old.provenance;
+      const fresh = {...truthAt(baseTime), delay: 10.01, doppler: doppler0 + .2};
+      const stats = new EvidenceStatistics(alignConfig, {
+        async getAt() { return competing ? {abc123: old, def456: fresh} : {abc123: old}; }
+      }, {filename: path.join(directory, 'projection-' + caseId + '.json'), timingPolicy: 'provisional',
+        now: () => baseTime, setIntervalFn() { return {unref() {}}; }, clearIntervalFn() {}});
+      stats.queue = () => {};
+      stats.acceptDetection({timestamp: baseTime, delay: [10], doppler: [doppler0]});
+      stats.acceptTracker({timestamp: baseTime, data: [{id: 'T1', state: 'ACTIVE', measured: true,
+        n: 5, associations: 5, delay: 10 / kmPerBin, doppler: doppler0}]});
+      stats.acceptTiming(provisionalTimingFrame({timestamp: baseTime, captureSamplePositionAvailable: true,
+        captureEpoch: 0, captureFirstEpochSample: 0, captureEndEpochSample: 1200000}));
+      await stats.sample(baseTime);
+      const {abc123: oldPass, def456: freshPass} = stats.state.active;
+      const matched = Number(competing || caseId === 'fresh');
+      assert.equal(stats.state.accuracyLedger.detectionRangeM.n, matched, caseId);
+      assert.equal(stats.state.accuracyLedger.trackRangeM.n, matched, caseId);
+      assert.equal(stats.state.falseAlarmLedger.unassociatedDetections, 1 - matched, caseId);
+      if (skew) {
+        assert.equal(oldPass.eligibleFrames, 1);
+        assert.equal(oldPass.associationAbstainedFrames, 1);
+        assert.equal(oldPass.cpiAudit.at(-1).association_reason, 'prediction-epoch-mismatch');
+      }
+      assert.equal(oldPass.associationEligibleFrames, Number(caseId === 'fresh'));
+      assert.equal(oldPass.detectedFrames, Number(caseId === 'fresh'));
+      assert.equal(oldPass.trackedFrames, Number(caseId === 'fresh'));
+      if (competing) assert.deepEqual([freshPass.detectedFrames, freshPass.trackedFrames], [1, 1]);
+      stats.close();
+    }
 
     // Uncertainty-ellipse gates must preserve original prediction.timestamp and
     // frameOffsetS covariance expansion (derivative shift never narrows the gate).
@@ -1399,8 +1447,10 @@ assert.notEqual(siteKey(identityConfig), siteKey(geometryEdit),
       now: () => baseTime, setIntervalFn() { return {unref() {}}; }, clearIntervalFn() {}});
     assert.equal(contractCheck.scoreContract.product_frame_alignment_policy,
       'kinematic-per-product-abstain-unaligned-accuracy-v1');
+    assert.equal(contractCheck.scoreContract.assignment_truth_policy,
+      'integrity-and-requested-projection-before-match-v1');
     assert.equal(contractCheck.scoreContract.fallback_host_timestamp_policy,
-      'live-midpoint-continuous-backlog-v1');
+      'live-midpoint-per-cpi-continuous-backlog-v2');
     contractCheck.close();
   }
   fs.rmSync(directory, {recursive: true, force: true});

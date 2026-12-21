@@ -131,7 +131,7 @@ jobs:
       - name: Install open-source build dependencies once
         if: steps.reuse.outputs.reused != 'true'
         run: |
-          formulae=(cmake ninja pkgconf asio rapidyaml cpp-httplib armadillo fftw rapidjson catch2 uhd hackrf eigen libusb vulkan-loader vulkan-headers molten-vk glslang)
+          formulae=(cmake ninja pkgconf asio rapidyaml cpp-httplib armadillo fftw rapidjson catch2 uhd hackrf zeromq eigen libusb vulkan-loader vulkan-headers molten-vk glslang)
           missing=()
           for f in "${formulae[@]}"; do brew list --versions "$f" >/dev/null 2>&1 || missing+=("$f"); done
           ((${#missing[@]} == 0)) || HOMEBREW_NO_INSTALL_UPGRADE=1 brew install "${missing[@]}"

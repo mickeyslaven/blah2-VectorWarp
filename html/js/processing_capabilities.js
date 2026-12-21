@@ -12,6 +12,7 @@ const ADAPTERS = Object.freeze({
   Cr8: {coherent: true, variableChannels: true, appliedGains: false, mchq: false, maxChannels: 8, experimental: true},
   Usrp: {coherent: true, maxChannels: 2},
   RspDuo: {coherent: true, maxChannels: 2},
+  NetworkIQ: {coherent: false, maxChannels: 2},
   HackRF: {coherent: false, maxChannels: 2}
 });
 

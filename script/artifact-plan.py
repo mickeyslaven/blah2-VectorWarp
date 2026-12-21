@@ -162,10 +162,15 @@ def validate(root, level, backend=None, test_only=False):
             # Existing installed kraken/all artifacts predate receiver manifests.
             if level != "install" or backend not in ("kraken", "all"):
                 raise ValueError("selected-backend artifact lacks compiled_receivers")
+            if "NetworkIQ" in expected:
+                expected.remove("NetworkIQ")
         else:
             names = raw.split(",")
             if len(set(names)) != len(names):
                 raise ValueError("artifact has duplicate compiled receiver")
+            # Historical native installs can predate the Network IQ adapter.
+            if level == "install" and "NetworkIQ" not in names and "NetworkIQ" in expected:
+                expected.remove("NetworkIQ")
             if set(names) != set(expected):
                 raise ValueError("artifact backend and compiled_receivers disagree")
         local = fields.get("local_build_receivers", "")
@@ -173,10 +178,13 @@ def validate(root, level, backend=None, test_only=False):
             raise ValueError("artifact has an invalid local_build_receivers list")
         if backend == "all" and raw is not None:
             if local.split(",") != expected_local:
-                raise ValueError("stable artifact must have three compiled receivers and the RSPduo local build kit")
+                raise ValueError("stable artifact must have the open receivers and the RSPduo local build kit")
             require(root, ["receiver-source/rspduo/kit.json", "systemd/vectorwarp-sdrplay-build.service.in"])
             require(root, ["libexec/vectorwarp-build-sdrplay.py"], executable=True)
         fields.update(compiled_receivers=",".join(expected), local_build_receivers=local, test_only=marked)
+    if "NetworkIQ" in expected:
+        require(root, ["bin/blah2-receiver-networkiq.so"])
+        require(root, ["bin/blah2-iq-send"], executable=True)
     if level in ("build", "package"):
         require(root, PLAN["required"]["build"])
         require(root, [f"bin/blah2-receiver-{PLAN['receivers'][name]}.so"

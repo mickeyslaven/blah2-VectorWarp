@@ -160,7 +160,7 @@ jobs:
         if: steps.tag-reuse.outputs.reused != 'true'
         id: brew-deps
         run: |
-          formulae=(cmake ninja pkgconf asio boost rapidyaml cpp-httplib armadillo fftw rapidjson catch2 hackrf eigen libusb vulkan-loader vulkan-headers glslang molten-vk)
+          formulae=(cmake ninja pkgconf asio boost rapidyaml cpp-httplib armadillo fftw rapidjson catch2 hackrf zeromq eigen libusb vulkan-loader vulkan-headers glslang molten-vk)
           missing=()
           for f in "${formulae[@]}"; do brew list --versions "$f" >/dev/null 2>&1 || missing+=("$f"); done
           ((${#missing[@]} == 0)) || HOMEBREW_NO_INSTALL_UPGRADE=1 brew install "${missing[@]}"

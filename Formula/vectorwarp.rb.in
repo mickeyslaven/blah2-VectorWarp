@@ -21,6 +21,7 @@ class Vectorwarp < Formula
   depends_on "pkgconf" => :build
   depends_on "uhd"
   depends_on "hackrf"
+  depends_on "zeromq"
   depends_on "vectorwarp/local/vectorwarp-heimdall"
   depends_on "vulkan-headers" => :build
   depends_on "vulkan-loader"
@@ -87,7 +88,7 @@ class Vectorwarp < Formula
     assert_equal "v24.22.1", shell_output("#{libexec}/runtime/node/bin/node --version").strip
     status = JSON.parse(shell_output("#{libexec}/bin/blah2 --receiver-status"))
     assert_equal false, status.fetch("hardwareProbed")
-    %w[Usrp HackRF].each do |name|
+    %w[Usrp HackRF NetworkIQ].each do |name|
       receiver = status.fetch("receivers").find { |item| item.fetch("receiver") == name }
       assert_equal true, receiver.fetch("compiled")
       assert_equal true, receiver.fetch("moduleLoadable")

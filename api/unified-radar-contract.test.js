@@ -46,6 +46,7 @@ for (const {type} of getDeviceProfiles()) {
   assert.equal(validation.valid, true, `${type}: fresh configuration ${validation.errors.join('; ')}`);
 }
 const acquisitionDefaults = {
+  NetworkIQ: {rate: 2000000, endpoint: 'gnuradio://127.0.0.1:5555'},
   Kraken: {rate: 2400000, host: '127.0.0.1', port: 8091, controlPort: 8092},
   Cr8: {rate: 12500000, clock_source: 'internal', gain: 20},
   Usrp: {rate: 2000000, address: 'type=b200', subdev: 'A:A A:B', antenna: ['RX2', 'RX2'], gain: [20, 20]},
@@ -96,6 +97,7 @@ try {
 // excuse for receiver-dependent clutter, detector, temporal or tracker code.
 const referenceTopology = {
   Cr8: 'dedicated',
+  NetworkIQ: 'dedicated',
   HackRF: 'dedicated',
   Kraken: 'array_eigenbeam',
   RspDuo: 'dedicated',

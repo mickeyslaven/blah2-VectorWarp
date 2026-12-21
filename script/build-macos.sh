@@ -29,7 +29,7 @@ qualifies each available stage independently at runtime.
   --gpu off|auto|on                  Optional macOS GPU build (default: auto)
   -h, --help                         Show this help
 
-`all` builds the open USRP and HackRF adapters and the local RSPduo SDK kit.
+`all` builds the open USRP, HackRF and Network IQ adapters and the local RSPduo SDK kit.
 `--with-rspduo` additionally compiles that adapter using caller-supplied
 `BLAH2_SDRPLAY_INCLUDE_DIR` and `BLAH2_SDRPLAY_LIBRARY` values; this script
 never downloads vendor files or contacts an SDR. Partial builds are internal
@@ -110,9 +110,11 @@ profile_backend=$BACKEND; [[ $profile_backend != cpu ]] || profile_backend=krake
 profile_options=(); if $WITH_RSPDUO; then profile_options+=(--with-rspduo); fi
 # macOS Bash 3.2 treats an empty array as unset under nounset.
 profile=$(python3 "$ARTIFACT_PLAN" profile "$profile_backend" ${profile_options[@]+"${profile_options[@]}"}) || exit 1
-read -r ENABLE_RSPDUO ENABLE_USRP ENABLE_HACKRF LOCAL_RSPDUO unused <<<"$profile"
+read -r ENABLE_RSPDUO ENABLE_USRP ENABLE_HACKRF LOCAL_RSPDUO COMPILED_RECEIVERS unused <<<"$profile"
+ENABLE_NETWORKIQ=OFF
+if [[ ,$COMPILED_RECEIVERS, == *,NetworkIQ,* ]]; then ENABLE_NETWORKIQ=ON; fi
 UHD_FORMULA=${BLAH2_UHD_FORMULA:-uhd}
-for formula in $([[ $ENABLE_USRP == ON ]] && printf '%s' "$UHD_FORMULA") $([[ $ENABLE_HACKRF == ON ]] && printf 'hackrf'); do
+for formula in $([[ $ENABLE_USRP == ON ]] && printf '%s' "$UHD_FORMULA") $([[ $ENABLE_HACKRF == ON ]] && printf 'hackrf') $([[ $ENABLE_NETWORKIQ == ON ]] && printf 'zeromq'); do
   have_formula "$formula" ||
     die "missing $formula SDK; run: brew install $formula"
 done
@@ -153,7 +155,7 @@ cmake -G Ninja -S "$SOURCE_DIR" -B "$CMAKE_DIR" \
   -DBLAH2_TEST_PHYSICAL_GPU="$PHYSICAL_GPU_TESTS" \
   -DBLAH2_KRAKEN_ONLY=OFF -DBLAH2_ENABLE_USRP="$ENABLE_USRP" \
   -DBLAH2_ENABLE_HACKRF="$ENABLE_HACKRF" -DBLAH2_ENABLE_RSPDUO="$ENABLE_RSPDUO" \
-  -DBLAH2_LOCAL_BUILD_RSPDUO="$LOCAL_RSPDUO" \
+  -DBLAH2_ENABLE_NETWORKIQ="$ENABLE_NETWORKIQ" -DBLAH2_LOCAL_BUILD_RSPDUO="$LOCAL_RSPDUO" \
   -DBLAH2_SDRPLAY_INCLUDE_DIR="${BLAH2_SDRPLAY_INCLUDE_DIR:-/usr/local/include}" \
   -DBLAH2_SDRPLAY_LIBRARY="${BLAH2_SDRPLAY_LIBRARY:-/usr/local/lib/libsdrplay_api.so.3.15}" \
   -DBLAH2_GPU="$GPU_CMAKE" -DVKFFT_ROOT="${VKFFT_ROOT:-}" -DBLAH2_OUTPUT_DIR="$OUTPUT_DIR/bin" \

@@ -170,7 +170,7 @@ Ubuntu or Debian:
 sudo apt update
 sudo apt install build-essential cmake ninja-build git curl tar zip unzip \
   pkg-config sudo python3 python3-apt libfftw3-dev libarmadillo-dev \
-  libuhd-dev uhd-host libboost-dev libhackrf-dev libusb-1.0-0-dev \
+  libuhd-dev uhd-host libboost-dev libhackrf-dev libzmq3-dev libusb-1.0-0-dev \
   libeigen3-dev libssl-dev zlib1g-dev patch
 ```
 
@@ -179,7 +179,7 @@ Fedora:
 ```bash
 sudo dnf install gcc-c++ cmake make ninja-build git curl tar zip unzip \
   pkgconf-pkg-config sudo python3 python3-libdnf5 python3-rpm fftw-devel \
-  armadillo-devel uhd-devel boost-devel hackrf-devel libusb1-devel \
+  armadillo-devel uhd-devel boost-devel hackrf-devel zeromq-devel libusb1-devel \
   eigen3-devel openssl-devel zlib-devel patch
 ```
 
@@ -203,7 +203,7 @@ sudo dnf install vulkan-loader-devel glslang-devel vulkan-tools
 ### 2. Build the unified receiver artifact
 
 Public builds use `--backend all`, which includes KrakenSDR, USRP/UHD, dual
-HackRF, and the local RSPduo adapter kit. Select the receiver at runtime in
+HackRF, [Network IQ](NETWORK_IQ.md), and the local RSPduo adapter kit. Select the receiver at runtime in
 Settings; receiver-subset builds are internal test fixtures, not install paths.
 
 For RSPduo, install the SDRplay Hardware API before building the adapter. See

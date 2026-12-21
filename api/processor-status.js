@@ -1,7 +1,7 @@
 'use strict';
 const {validRecordedSites} = require('./replay-geographic-sites');
 
-const RECEIVERS = new Set(['Kraken', 'RspDuo', 'Usrp', 'HackRF', 'Cr8']);
+const RECEIVERS = new Set(['Kraken', 'RspDuo', 'Usrp', 'HackRF', 'Cr8', 'NetworkIQ']);
 const STATES = new Set(['loading', 'playing', 'paused', 'draining', 'complete', 'stopped', 'error', 'live']);
 const MAX_TEXT = 4096;
 const MAX_ERROR_TEXT = 512;
@@ -867,6 +867,36 @@ function cr8Health(payload, outer, errors) {
   return result;
 }
 
+function networkStatus(raw, outer, errors, startup = false) {
+  if (outer.input !== 'live' || !object(raw) || raw.receiver !== 'NetworkIQ' ||
+      !['gnuradio', 'pairs', 'vwiq'].includes(raw.format) ||
+      typeof raw.receiving !== 'boolean' || !['source-relative', 'unverified'].includes(raw.timing) ||
+      (raw.format !== 'vwiq' && raw.timing !== 'unverified')) {
+    errors.push('Invalid Network IQ status');
+    return null;
+  }
+  const result = {receiver: raw.receiver, format: raw.format, timing: raw.timing, receiving: raw.receiving};
+  for (const key of ['samples', 'discontinuities', 'invalidMessages', 'queuedAtAppend',
+    'reconnects', 'bufferedMsAtAppend', 'measuredRateHz', 'configuredRateHz'])
+    result[key] = count(raw[key], key, errors);
+  result.warmingUp = raw.warmingUp === true;
+  if ((raw.warmingUp !== undefined && typeof raw.warmingUp !== 'boolean') ||
+      (result.warmingUp && (result.receiving || raw.format === 'vwiq')))
+    errors.push('Invalid Network IQ warmup state');
+  result.warmupPairs = raw.warmupPairs === undefined ? '0' : text(raw.warmupPairs, 'warmupPairs', errors);
+  if (result.configuredRateHz !== outer.sampleRate || (!result.receiving && result.timing !== 'unverified') ||
+      (!startup && outer.state === 'stopped' && (result.receiving || result.warmingUp)))
+    errors.push('Inconsistent Network IQ health');
+  result.rateMismatch = (result.receiving || result.warmingUp) && result.measuredRateHz > 0 &&
+    Math.abs(result.measuredRateHz - result.configuredRateHz) > result.configuredRateHz * 0.05;
+  for (const key of ['station', 'reason', 'stream', 'sourceEpoch', 'sourceEpochTick', 'knownMissingPairs', 'discardedPairs'])
+    result[key] = text(raw[key], key, errors);
+  for (const key of ['stream', 'sourceEpoch', 'sourceEpochTick', 'knownMissingPairs', 'discardedPairs', 'warmupPairs'])
+    if (!/^(0|[1-9]\d{0,19})$/.test(result[key]) || BigInt(result[key]) > 18446744073709551615n)
+      errors.push(key + ' must be an unsigned 64-bit integer string');
+  return result;
+}
+
 function status(payload) {
   const errors = [];
   if (!payload || typeof payload !== 'object' || Array.isArray(payload))
@@ -942,7 +972,8 @@ function status(payload) {
   if (value.positionSamples > value.totalSamples && value.totalSamples > 0)
     errors.push('positionSamples exceeds totalSamples');
   if (payload.receiverStartup !== undefined)
-    value.receiverStartup = value.receiver === 'Usrp' ?
+    value.receiverStartup = value.receiver === 'NetworkIQ' ? networkStatus(payload.receiverStartup, value, errors, true) :
+      value.receiver === 'Usrp' ?
       usrpStartup(payload.receiverStartup, value, errors) :
       value.receiver === 'HackRF' ?
         hackrfStartup(payload.receiverStartup, value, errors) :
@@ -950,7 +981,8 @@ function status(payload) {
         cr8Startup(payload.receiverStartup, value, errors) :
       rspStartup(payload.receiverStartup, value, errors);
   if (payload.receiverHealth !== undefined)
-    value.receiverHealth = value.receiver === 'Usrp' ?
+    value.receiverHealth = value.receiver === 'NetworkIQ' ? networkStatus(payload.receiverHealth, value, errors) :
+      value.receiver === 'Usrp' ?
       usrpHealth(payload.receiverHealth, value, errors) :
       value.receiver === 'HackRF' ?
         hackrfHealth(payload.receiverHealth, value, errors) :

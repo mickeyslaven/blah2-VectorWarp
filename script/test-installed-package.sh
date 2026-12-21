@@ -132,7 +132,7 @@ podman exec "$container" bash -euo pipefail -c '
     process.stdin.on("end", () => {
       const report = JSON.parse(body);
       const expected = process.env.EXPECTED_RECEIVERS.split(",");
-      const known = ["Kraken", "RspDuo", "Usrp", "HackRF", "Cr8"];
+      const known = ["Kraken", "RspDuo", "Usrp", "HackRF", "Cr8", "NetworkIQ"];
       if (report.schema !== 1 || report.hardwareProbed !== false || report.receivers?.length !== known.length) process.exit(1);
       const byName = new Map(report.receivers.map(i => [i.receiver, i]));
       if (byName.size !== known.length || known.some(n => !byName.has(n))) process.exit(1);

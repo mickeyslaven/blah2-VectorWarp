@@ -403,7 +403,7 @@ let refreshSettingsFilter = () => {};
 let activateSettingsTab = () => {};
 const PRIMARY_SETTING_PATHS = new Set([
   'display.max_hold_decay_db_per_second',
-  'capture.fc', 'capture.fs', 'capture.device.type', 'capture.device.channel_count',
+  'capture.fc', 'capture.fs', 'capture.device.type', 'capture.device.endpoint', 'capture.device.channel_count',
   'capture.device.heimdall.gain_control', 'capture.device.timing_source',
   'capture.device.bandwidthNumber', 'capture.device.agcSetPoint',
   'capture.device.gain', 'capture.device.gain_lna',
@@ -3272,7 +3272,7 @@ function renderEditor() {
       }, ['capture'], false, {groupMeta: {'capture.replay': ['Replay site provenance',
         'Optional trust pins from an independent acquisition ledger. Without verified recorded sites, replay geography, truth association and fusion are unavailable. Live acquisition is unchanged.']}}));
       panel.appendChild(renderReceiverFeatures());
-      if (!recorded && ['RspDuo', 'Usrp', 'HackRF', 'Cr8'].includes(activeConfig.capture?.device?.type)) {
+      if (!recorded && ['RspDuo', 'Usrp', 'HackRF', 'Cr8', 'NetworkIQ'].includes(activeConfig.capture?.device?.type)) {
         const startup = document.createElement('section');
         startup.id = 'receiver-startup';
         startup.className = 'upstream-status receiver-startup';
@@ -3412,6 +3412,26 @@ function receiverStartupDetails(target, {summaryText, captionText, rows, noteTex
 
 function renderReceiverStartup(status, target = typeof document === 'undefined' ? null : document.getElementById('receiver-startup')) {
   if (!target) return;
+  if (activeConfig.capture?.device?.type === 'NetworkIQ') {
+    const processor = status?.processorFresh && status.processor?.receiver === 'NetworkIQ' &&
+      status.processor.input === 'live' && status.processor;
+    const health = processor?.receiverHealth;
+    target.textContent = processor?.state === 'error' ? 'Network IQ error: ' + (processor.error || 'Check the endpoint and restart.') :
+      processor?.state === 'stopped' ? 'Network IQ stopped. Start the receiver to resume.' :
+      !health ? 'Network IQ is waiting for live receiver status.' :
+      [health.receiving ? 'Receiving IQ' : health.reason || 'Waiting for IQ',
+       ...(health.configuredRateHz !== activeConfig.capture.fs ? ['Running rate differs from settings'] : []),
+       health.timing === 'source-relative' ? 'Relative source clock' : 'Source timing unverified',
+       health.measuredRateHz ? (health.rateMismatch ? 'Rate warning, ' : '') +
+         (health.measuredRateHz / 1e6).toFixed(3) + ' MS/s received, ' +
+         (health.configuredRateHz / 1e6).toFixed(3) + ' MS/s configured' : 'Rate pending',
+       health.samples + ' sample pairs', ...(health.warmupPairs && health.warmupPairs !== '0' ?
+         [health.warmupPairs + ' skipped during warmup'] : []),
+       health.discontinuities + ' breaks', health.reconnects + ' resumes',
+       health.knownMissingPairs + ' known missing pairs', health.discardedPairs + ' discarded pairs',
+       health.invalidMessages + ' invalid messages', health.bufferedMsAtAppend + ' ms buffered at last input'].join(' · ');
+    return;
+  }
   if (activeConfig.capture?.device?.type === 'HackRF') {
     renderHackrfStartup(status, target);
     return;

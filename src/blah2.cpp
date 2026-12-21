@@ -3061,7 +3061,6 @@ try
   auto timing = std::make_unique<Timing>(tStart);
   timing->set_capture_storage_contract(pairedQueueRequested ? 4u :
     (nativeFloatGpuCapture ? 8u : 16u), captureBufferSamples);
-  std::vector<uint64_t> time;
 
   // run process.  Keep capture dormant until all later configuration/DSP setup
   // has succeeded, otherwise a startup exception would strand a joinable thread.
@@ -3882,7 +3881,8 @@ try
             if(bearingManifoldCalibration)
               blah2::bearing_manifold::validateActualGains(*bearingManifoldCalibration,surveillanceGainDb);
           }
-          time.push_back(captureStartUs ? captureStartUs : current_time_us());
+          // A role change can retire this CPI without publishing it. Keep its clock local.
+          const uint64_t dequeueUs = captureStartUs ? captureStartUs : current_time_us();
           auto eventTime = capture->requires_kraken_time_provenance() ?
             blah2::kraken_event_time_unavailable() :
             capture->requires_cr8_time_provenance() ?
@@ -3894,7 +3894,17 @@ try
             capture->requires_rspduo_time_provenance() ?
               blah2::rspduo_event_time_unavailable() :
               blah2::EventTimeProvenance{};
-          if (captureSamplePositionAvailable &&
+          if (capture->network_input()) {
+            eventTime.present = true;
+            eventTime.source = "network_iq_relative";
+            eventTime.reason = "No verified absolute RF time from Network IQ";
+            if (captureSamplePositionAvailable) {
+              eventTime.epoch = captureEpoch;
+              eventTime.firstSample = captureFirstEpochSample;
+              eventTime.endSample = captureEndEpochSample;
+              eventTime.sampleRate = fs;
+            }
+          } else if (captureSamplePositionAvailable &&
               capture->requires_usrp_time_provenance())
             eventTime = blah2::usrp_cpi_midpoint_time(
               captureEpoch, captureDeviceTimeEpochTick, captureFirstEpochSample,
@@ -3928,7 +3938,7 @@ try
             fallbackRemainingBacklog = captureBacklogSamples.front() - nSamples;
           const uint64_t frameTimestampMs = blah2::event_time_milliseconds(
             eventTime, blah2::fallback_cpi_midpoint_milliseconds(
-              time[0], nSamples, fallbackRemainingBacklog, fs, !state));
+              dequeueUs, nSamples, fallbackRemainingBacklog, fs, !state));
           if (extractedInputGeneration != inputGeneration || qualificationGap)
           {
             if(blah2::replay_gpu_qualification::clutterActive())
@@ -4475,7 +4485,6 @@ try
                 if (multiChannelizer) multiChannelizer->reset();
                 if (!haveChannelized) {
                   timing->processing_evidence_outcome("rejected");
-                  time.clear();
                   std::fill(consumerClaimedSamples.begin(),
                     consumerClaimedSamples.end(), 0);
                   continue;
@@ -4496,7 +4505,6 @@ try
                 if (multiChannelizer) multiChannelizer->reset();
                 if (!haveChannelized) {
                   timing->processing_evidence_outcome("rejected");
-                  time.clear();
                   std::fill(consumerClaimedSamples.begin(),
                     consumerClaimedSamples.end(), 0);
                   continue;
@@ -4550,7 +4558,6 @@ try
             if(!haveChannelized){finishCurrent();
               submitDeferredSpectrum();
               timing->processing_evidence_outcome("warmup");
-              time.clear();
               std::fill(consumerClaimedSamples.begin(),
                 consumerClaimedSamples.end(), 0);continue;}
             // Until the first representative block qualifies, complete and
@@ -4645,7 +4652,6 @@ try
             const auto pipelineEnd=PipelineClock::now();
             if(profileCycle)profileRecord.time[12]=pipelineEnd;
             submitDeferredSpectrum();
-            time.clear();
             std::fill(consumerClaimedSamples.begin(),
               consumerClaimedSamples.end(), 0);
             if (!framePublications.empty())

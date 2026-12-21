@@ -37,6 +37,7 @@ option(BLAH2_ENABLE_USRP "Build the Ettus USRP live capture backend"
   ${BLAH2_OPTIONAL_RECEIVER_DEFAULT})
 option(BLAH2_ENABLE_HACKRF "Build the HackRF live capture backend"
   ${BLAH2_OPTIONAL_RECEIVER_DEFAULT})
+option(BLAH2_ENABLE_NETWORKIQ "Build the optional ZeroMQ Network IQ adapter and sender" OFF)
 option(BLAH2_ENABLE_CR8 "Build the experimental Dragon Labs CR-8 (libdlcr) capture backend" OFF)
 set(BLAH2_CR8_INCLUDE_DIR "" CACHE PATH "Optional directory containing Dragon Labs dlcr.h")
 set(BLAH2_CR8_LIBRARY_DIR "" CACHE PATH "Optional directory containing libdlcr")
@@ -185,12 +186,28 @@ if(BLAH2_BUILD_BENCHMARKS)
 endif()
 
 # TODO: Move to separate src/CMakeLists.txt
-add_executable(blah2
-  src/blah2.cpp
+set(BLAH2_CAPTURE_SOURCES
   src/capture/Capture.cpp
   src/capture/Replay.cpp
   src/capture/kraken/Kraken.cpp
-  src/capture/kraken/KrakenClipRecorder.cpp
+  src/capture/kraken/KrakenClipRecorder.cpp)
+if(BLAH2_ENABLE_NETWORKIQ)
+  add_executable(blah2-iq-send src/capture/NetworkSender.cpp ${BLAH2_CAPTURE_SOURCES})
+  target_link_libraries(blah2-iq-send PRIVATE blah2ReceiverLoader blah2RapidJson
+    ryml::ryml httplib::httplib PkgConfig::NETWORKIQ_ZMQ Threads::Threads)
+  set_target_properties(blah2-iq-send PROPERTIES BUILD_WITH_INSTALL_RPATH TRUE INSTALL_RPATH "${BLAH2_RUNTIME_RPATH}")
+  if(BUILD_TESTING)
+    add_executable(testNetworkIQ test/unit/capture/TestNetworkIQ.cpp)
+    target_link_libraries(testNetworkIQ PRIVATE blah2ReceiverLoader PkgConfig::NETWORKIQ_ZMQ Threads::Threads)
+    add_dependencies(testNetworkIQ blah2ReceiverNetworkIQ)
+    add_test(NAME networkIQ COMMAND testNetworkIQ)
+    set_tests_properties(networkIQ PROPERTIES TIMEOUT 60)
+  endif()
+  if(TARGET blah2ReceiverUsrp)
+    add_dependencies(blah2-iq-send blah2ReceiverUsrp)
+  endif()
+endif()
+add_executable(blah2 src/blah2.cpp ${BLAH2_CAPTURE_SOURCES}
   src/process/analysis/ComplexCutoutRecorder.cpp
   src/process/analysis/ReplayEchoInjector.cpp
   src/process/integration/DirectPathCoherentReplay.cpp
@@ -223,7 +240,7 @@ target_link_libraries(blah2 PRIVATE
 )
 set_target_properties(blah2 PROPERTIES BUILD_RPATH "${BLAH2_RUNTIME_RPATH}" INSTALL_RPATH "${BLAH2_RUNTIME_RPATH}"
   BUILD_WITH_INSTALL_RPATH TRUE)
-foreach(receiver blah2ReceiverUsrp blah2ReceiverHackrf blah2ReceiverRspduo blah2ReceiverCr8)
+foreach(receiver blah2ReceiverUsrp blah2ReceiverHackrf blah2ReceiverRspduo blah2ReceiverCr8 blah2ReceiverNetworkIQ)
   if(TARGET ${receiver})
     add_dependencies(blah2 ${receiver})
   endif()
@@ -384,9 +401,9 @@ endif()
 
 # Native artifacts are one private ABI cohort. A runtime stage must include
 # the capture-core SONAME and symlinks as well as every built adapter/module.
-foreach(runtime_target blah2 blah2CaptureCore blah2GpuWorker blah2GpuVulkan
+foreach(runtime_target blah2 blah2-iq-send blah2CaptureCore blah2GpuWorker blah2GpuVulkan
     blah2GpuWidebandVulkan blah2GpuResidentVulkan blah2ReceiverUsrp
-    blah2ReceiverHackrf blah2ReceiverRspduo blah2ReceiverCr8)
+    blah2ReceiverHackrf blah2ReceiverRspduo blah2ReceiverCr8 blah2ReceiverNetworkIQ)
   if(TARGET ${runtime_target})
     install(TARGETS ${runtime_target}
       RUNTIME DESTINATION bin COMPONENT NativeRuntime

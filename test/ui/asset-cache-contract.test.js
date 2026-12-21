@@ -6,8 +6,8 @@ const root = path.resolve(__dirname, '../../html');
 const version = 'ui-consistency-32';
 const assetVersions = {'error_reporting.js': 'reporting-6', 'transmitter_catalog.js': 'ui-consistency-37', 'insights.js': 'stats-policy-38', 'common.js': 'ui-consistency-42', 'blah2.css': 'ui-consistency-42',
   'plot_timing.js': 'ui-consistency-35', 'plot_spectrum.js': 'ui-consistency-35', 'consolidated_views.js': 'ui-consistency-40',
-  'plot_map.js': 'ui-consistency-40', 'config_ui.js': 'ui-consistency-42', 'config_profiles.js': 'ui-consistency-39', 'kraken_geometry.js': 'ui-consistency-33',
-  'processing_capabilities.js': 'ui-consistency-37', 'setup_assistant.js': 'ui-consistency-41',
+  'plot_map.js': 'ui-consistency-40', 'config_ui.js': 'ui-consistency-43', 'config_profiles.js': 'ui-consistency-40', 'kraken_geometry.js': 'ui-consistency-33',
+  'processing_capabilities.js': 'ui-consistency-38', 'setup_assistant.js': 'ui-consistency-42',
   'measured_track_coverage.js': 'ui-consistency-37', 'radar_statistics_metrics.js': 'stats-metrics-1',
   'fusion_aircraft.js': 'ui-consistency-33', 'fusion_scope.js': 'ui-consistency-36',
   'recordings.js': 'ui-consistency-43'};

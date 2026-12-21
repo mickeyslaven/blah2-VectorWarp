@@ -19,10 +19,10 @@ build dependencies with Homebrew:
 brew install node@24 cmake ninja pkgconf asio rapidyaml cpp-httplib armadillo fftw rapidjson catch2
 ```
 
-For the USRP/B210 and dual-HackRF adapters, install the open receiver libraries:
+Full builds include USRP/B210, dual HackRF and [Network IQ](NETWORK_IQ.md). Install their libraries with Homebrew.
 
 ```sh
-brew install uhd hackrf
+brew install uhd hackrf zeromq
 ```
 
 For GPU processing through MoltenVK, install:

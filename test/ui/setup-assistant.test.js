@@ -205,6 +205,39 @@ test('assistant automatically selects one discovered supported receiver', async 
   assert.equal(selected, 'Usrp');
   assert.equal(config.capture.device.type, 'Usrp');
   assert.match(target.textContent, /detected and selected automatically/i);
+  target.querySelector('[data-wizard-close]').click();
+  dom.window.close();
+});
+
+test('a delayed B210 scan cannot replace a manual Network IQ selection', async () => {
+  const dom = new JSDOM('<div id="assistant"></div>');
+  const target = dom.window.document.getElementById('assistant');
+  const config = setupDefaults();
+  const profiles = getDeviceProfiles().map(profile => ({...profile, liveAvailable:true}));
+  let resolveScan, scans = 0;
+  const switches = [];
+  const api = {getConfig: () => config, receiverProfiles: () => profiles,
+    discoverReceivers: () => { scans++; return new Promise(resolve => { resolveScan = resolve; }); },
+    switchReceiver: type => { switches.push(type); Object.assign(config,configurationForReceiver(type)); },
+    refresh: () => render(target, api)};
+  api.refresh();
+  target.querySelector('[data-start-setup]').click();
+  assert.equal(scans,1);
+  Object.assign(config,configurationForReceiver('NetworkIQ'));
+  config.capture.device.endpoint = 'gnuradio://127.0.0.1:6400';
+  resolveScan([{type:'Usrp',label:'B210'}]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(switches,[]);
+  assert.equal(config.capture.device.type,'NetworkIQ');
+  assert.equal(target.querySelector('dialog'),null);
+  target.querySelector('[data-start-setup]').click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(scans,1,'An existing network input skips USB discovery');
+  target.querySelector('[data-wizard-step="0"]').click();
+  assert.equal(target.querySelector('[data-receiver-field="endpoint"]').value,config.capture.device.endpoint);
+  assert.match(target.querySelector('dialog').textContent,/no gain settings.*manual channel roles/);
+  target.querySelector('[data-wizard-close]').click();
+  dom.window.close();
 });
 
 test('Review setup opens the unlocked final page when essentials are ready', async () => {

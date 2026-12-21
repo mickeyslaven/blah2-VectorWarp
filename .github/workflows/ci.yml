@@ -320,6 +320,7 @@ jobs:
           flush_checks
           run_check node test/browser/all-routes-layout.cjs
           run_check node test/browser/setup-wizard-e2e.cjs
+          run_check node test/browser/network-iq.cjs
           flush_checks
           if ((${#failed[@]})); then printf 'FAILED (%d):\n' "${#failed[@]}" >&2; printf '  - %s\n' "${failed[@]}" >&2; exit 1; fi
       - name: Preserve browser evidence
@@ -433,6 +434,9 @@ jobs:
       - name: Install prebuild API dependencies
         if: steps.reuse.outputs.reused != 'true'
         run: npm ci --prefix api --ignore-scripts --no-audit --no-fund
+      - name: Stage ZeroMQ on older CI images
+        if: steps.reuse.outputs.reused != 'true' && startsWith(runner.name, 'vectorwarp-')
+        run: source script/stage-ci-zeromq.sh
       - name: Install SDR and GPU build dependencies
         if: steps.reuse.outputs.reused != 'true' && !startsWith(runner.name, 'vectorwarp-')
         run: |
@@ -440,7 +444,7 @@ jobs:
           sudo apt-get install --yes --no-install-recommends \
             build-essential ccache cmake curl git ninja-build patch pkg-config python3-yaml tar unzip xz-utils zip zstd \
             glslang-dev glslang-tools libarmadillo-dev libfftw3-dev \
-            libhackrf-dev libuhd-dev libboost-dev libusb-1.0-0-dev libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers \
+            libhackrf-dev libzmq3-dev libuhd-dev libboost-dev libusb-1.0-0-dev libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers \
             libasio-dev rapidjson-dev
       - name: Restore vcpkg binary cache
         if: steps.reuse.outputs.reused != 'true' && !startsWith(runner.name, 'vectorwarp-')
@@ -494,7 +498,7 @@ jobs:
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
             -DBLAH2_KRAKEN_ONLY=OFF -DBLAH2_ENABLE_USRP=ON \
-            -DBLAH2_ENABLE_HACKRF=ON -DBLAH2_ENABLE_RSPDUO=OFF \
+            -DBLAH2_ENABLE_HACKRF=ON -DBLAH2_ENABLE_NETWORKIQ=ON -DBLAH2_ENABLE_RSPDUO=OFF \
             -DBLAH2_LOCAL_BUILD_RSPDUO=ON \
             -DBLAH2_GPU=ON -DBLAH2_GPU_ADVANCED=ON -DBLAH2_TEST_SOFTWARE_VULKAN=ON \
             -DVKFFT_ROOT="$RESOLVED_CI_DEPS_DIR/VkFFT" \
@@ -667,6 +671,9 @@ jobs:
       - name: Install prebuild API dependencies
         if: steps.reuse.outputs.reused != 'true'
         run: npm ci --prefix api --ignore-scripts --no-audit --no-fund
+      - name: Stage ZeroMQ on older CI images
+        if: steps.reuse.outputs.reused != 'true' && startsWith(runner.name, 'vectorwarp-')
+        run: source script/stage-ci-zeromq.sh
       - name: Install native CTest runtime and standalone-CMake dependencies
         if: steps.reuse.outputs.reused != 'true' && !startsWith(runner.name, 'vectorwarp-')
         run: |
@@ -674,7 +681,7 @@ jobs:
           sudo apt-get install --yes --no-install-recommends \
             build-essential cmake ninja-build pkg-config python3-yaml zstd \
             glslang-dev glslang-tools libarmadillo-dev libfftw3-dev \
-            libhackrf-dev libuhd-dev libboost-dev libusb-1.0-0-dev libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers \
+            libhackrf-dev libzmq3-dev libuhd-dev libboost-dev libusb-1.0-0-dev libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers \
             libasio-dev rapidjson-dev
       - name: Download built native artifact
         if: steps.reuse.outputs.reused != 'true'
@@ -777,12 +784,15 @@ jobs:
             fi
           fi
           printf 'reused=%s\n' "$reused" >> "$GITHUB_OUTPUT"
+      - name: Stage ZeroMQ on older CI images
+        if: steps.reuse.outputs.reused != 'true' && startsWith(runner.name, 'vectorwarp-')
+        run: source script/stage-ci-zeromq.sh
       - name: Install replay runtime dependencies
         if: steps.reuse.outputs.reused != 'true' && !startsWith(runner.name, 'vectorwarp-')
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
-            zstd libarmadillo-dev libfftw3-dev libhackrf-dev libuhd-dev libusb-1.0-0-dev \
+            zstd libarmadillo-dev libfftw3-dev libhackrf-dev libzmq3-dev libuhd-dev libusb-1.0-0-dev \
             libvulkan1 mesa-vulkan-drivers glslang-dev python3-yaml
       - name: Download built native artifact
         if: steps.reuse.outputs.reused != 'true'

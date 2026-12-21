@@ -3,8 +3,8 @@
   "purpose": "Canonical build profiles, source staging and runtime validation; OS, signing and SDK adapters consume this plan.",
   "dependencies": {"vcpkg":{"url":"https://github.com/microsoft/vcpkg.git","commit":"b45fe136ff576ad06105fed78245e765ab35ad16"},"VkFFT":{"url":"https://github.com/DTolm/VkFFT.git","commit":"066a17c17068c0f11c9298d848c2976c71fad1c1"}},
   "node_pins": "packaging/node-runtime.env",
-  "receivers": {"RspDuo":"rspduo","Usrp":"usrp","HackRF":"hackrf","Kraken":null},
-  "profiles": {"all":{"compiled":["Usrp","HackRF","Kraken"],"local":["RspDuo"]},"open-test":{"compiled":["Usrp","HackRF","Kraken"],"local":[]},"kraken":{"compiled":["Kraken"],"local":[]},"rspduo":{"compiled":["RspDuo","Kraken"],"local":[]},"usrp":{"compiled":["Usrp","Kraken"],"local":[]},"hackrf":{"compiled":["HackRF","Kraken"],"local":[]}},
+  "receivers": {"RspDuo":"rspduo","Usrp":"usrp","HackRF":"hackrf","Kraken":null,"NetworkIQ":"networkiq"},
+  "profiles": {"all":{"compiled":["Usrp","HackRF","Kraken","NetworkIQ"],"local":["RspDuo"]},"open-test":{"compiled":["Usrp","HackRF","Kraken","NetworkIQ"],"local":[]},"kraken":{"compiled":["Kraken"],"local":[]},"rspduo":{"compiled":["RspDuo","Kraken"],"local":[]},"usrp":{"compiled":["Usrp","Kraken"],"local":[]},"hackrf":{"compiled":["HackRF","Kraken"],"local":[]}},
   "stage": {
     "common": [
       ["api","api",null,["node_modules","*.test.js"]],

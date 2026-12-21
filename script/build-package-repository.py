@@ -161,7 +161,7 @@ A signed PKG, when available, is an <a href="#package-downloads">optional manual
 <code>http://&lt;server-IP&gt;:3000</code> from another device on your trusted network.
 On a fresh install, radar processing stays stopped until you configure it and
 choose Save &amp; Restart.</p>
-<p>Each package includes Kraken, USRP and dual HackRF adapters, plus the source
+<p>Each package includes Network IQ, Kraken, USRP and dual HackRF adapters, plus the source
 kit to build RSPduo support from Settings after installing SDRplay's API. Receiver
 hardware and external software are separate; RSPduo needs the locally installed
 SDRplay API. Follow <a href="https://github.com/mickeyslaven/blah2-VectorWarp/blob/main/docs/SETUP.md">receiver setup</a>
@@ -441,6 +441,9 @@ def load_manifest(file, packages):
         raise ValueError("Package manifest must bind one stable numeric version")
     if not isinstance(source_commit, str) or not re.fullmatch(r"[0-9A-Fa-f]{40}", source_commit):
         raise ValueError("Package manifest must bind one full source commit")
+    expected_receivers = ARTIFACT_PLAN["profile"]("all")[0]
+    if tuple(map(int, version.split("."))) < (0, 1, 62):
+        expected_receivers.remove("NetworkIQ")
     names = set()
     identities = set()
     total = 0
@@ -479,9 +482,9 @@ def load_manifest(file, packages):
         if (entry.get("backend"), entry.get("gpu"), entry.get("node_version")) != (
                 "all", "auto", "24.22.1"):
             raise ValueError(f"Unexpected package build profile: {filename}")
-        if (entry.get("compiled_receivers") != ["Usrp", "HackRF", "Kraken"] or
+        if (entry.get("compiled_receivers") != expected_receivers or
                 entry.get("local_build_receivers") != ["RspDuo"]):
-            raise ValueError(f"Package must contain three compiled adapters and the local RSPduo source kit: {filename}")
+            raise ValueError(f"Package must contain all open adapters and the local RSPduo source kit: {filename}")
         identity = (entry["format"], entry["distro"], entry["distro_version"], entry["arch"], version, release)
         if identity in identities:
             raise ValueError("Duplicate package target/version")

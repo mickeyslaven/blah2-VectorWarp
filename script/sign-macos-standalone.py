@@ -22,7 +22,7 @@ SPEC = importlib.util.spec_from_file_location('standalone_packager', ROOT / 'scr
 package = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(package)
 ENTITLEMENTS = ROOT / 'packaging/macos/entitlements'
-EXECUTABLES = {'bin/blah2', 'bin/blah2-gpu-worker', 'bin/node', 'python/bin/python3'}
+EXECUTABLES = {'bin/blah2', 'bin/blah2-gpu-worker', 'bin/blah2-iq-send', 'bin/node', 'python/bin/python3'}
 IDENTIFIER = 'io.github.mickeyslaven.vectorwarp'
 
 
