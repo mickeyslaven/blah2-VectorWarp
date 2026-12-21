@@ -38,6 +38,12 @@ for (const fractional of [false, true]) for (const [delay, doppler, maxDoppler] 
   assert.equal(result.valid, true, result.errors.join('; '));
   assert.equal(JSON.stringify(config), before, 'budget admission must not rewrite intent');
 }
+for (const endpoint of ['pairs://127.0.0.1:3000', 'gnuradio://0.0.0.0:5555',
+    'vwiq://127.0.0.1:5555', 'pairs://127.0.0.1:5555/test', 'vwiq://127.0.0.1:5555/UPPER']) {
+  const network = load('NetworkIQ');
+  network.capture.device.endpoint = endpoint;
+  assert.equal(validateConfig(network).valid, false, endpoint);
+}
 const arrayTemporalBudget = load('Kraken');
 arrayTemporalBudget.process.data.cpi = 0.5;
 arrayTemporalBudget.process.delay_reference_sample_rate_hz = 2400000;
@@ -455,6 +461,27 @@ measuredFusion.capture.device.heimdall.gain_control = 'fixed';
 measuredFusion.process.surveillance_fusion.manifold_file = '/tmp/detection-manifold.json';
 assert.equal(validateConfig(measuredFusion).valid, true,
   'coherent beam-bank fusion accepts a distinct detection manifold path');
+{
+  const {isolateWorker} = require('../script/network-iq-worker.cjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vw-calibrated-worker-'));
+  try {
+    const worker = clone(measuredFusion);
+    delete worker.capture.aircraft_clips;
+    delete worker.truth.remote_id;
+    const input = path.join(dir, 'calibration.json');
+    fs.writeFileSync(input, '{}');
+    worker.process.bearing.manifold_file = input;
+    isolateWorker(worker, dir, 25400);
+    assert.equal(worker.process.bearing.manifold_file, input);
+    assert.equal(worker.process.surveillance_fusion.manifold_file, '/tmp/detection-manifold.json');
+    assert.equal(fs.readFileSync(worker.process.bearing.manifold_file, 'utf8'), '{}');
+    assert.equal(worker.process.bearing.manifold_recorder.enabled, false);
+    assert.equal(worker.process.bearing.manifold_recorder.path, path.join(dir, 'evidence', 'manifold-samples.jsonl'));
+    assert.equal(worker.process.evidence.causal_funnel.path, path.join(dir, 'evidence', 'causal-funnel'));
+    const checked = validateConfig(worker);
+    assert.equal(checked.valid, true, checked.errors.join('; '));
+  } finally { fs.rmSync(dir, {recursive:true, force:true}); }
+}
 for (const manifold of ['', '   ', 7, null]) {
   const invalid = clone(coherentFusion);
   invalid.process.surveillance_fusion.manifold_file = manifold;
@@ -736,7 +763,7 @@ for (const name of ['config.yml', 'HackRF', 'Usrp', 'Kraken']) {
 }
 const profiles = getDeviceProfiles();
 assert.deepEqual(profiles.map(profile => profile.type).sort(),
-  ['Cr8', 'HackRF', 'Kraken', 'RspDuo', 'Usrp']);
+  ['Cr8', 'HackRF', 'Kraken', 'NetworkIQ', 'RspDuo', 'Usrp']);
 const cr8Profile = profiles.find(profile => profile.type === 'Cr8');
 assert.equal(cr8Profile.experimental, true);
 assert.equal(cr8Profile.hardwareQualified, false);

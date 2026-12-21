@@ -332,6 +332,7 @@ const rules = {
   'save.detection': setting({type: "boolean"}, "Export detection metadata", "Detector metadata export. Does not control IQ or aircraft clips."),
   'capture.device.type': setting({type: "string"}, "Receiver type", "Connected SDR", {choices: 'receivers', effect: 'receiver', labels: {Unconfigured: 'Choose a receiver…'}}),
   'capture.device.heimdall.host': setting({type: "string"}, "Suite computer", "Suite V2 host or IP. Use 127.0.0.1 when it runs here."),
+  'capture.device.endpoint': setting({type: "string"}, "Network IQ endpoint", "Use gnuradio://127.0.0.1:5555, pairs://127.0.0.1:5555 or vwiq://127.0.0.1:5555/site."),
   'capture.device.address': setting({type: "string"}, "USRP address", "UHD key=value selector, such as type=b200 or type=b200,serial=…"),
   'capture.device.subdev': setting({type: "string"}, "USRP subdevices", "UHD mapping for the two receive channels."),
   'capture.device.serial': setting({type: "serial"}, "Receiver serial", "Receiver serial number(s) used to select the exact hardware unit."),

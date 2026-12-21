@@ -7,6 +7,7 @@ function(blah2_configure_receiver_module_fixture_cohort)
     set(BLAH2_BUILT_${receiver} 1)
   endforeach()
   set(BLAH2_LOCAL_BUILD_RSPDUO OFF)
+  set(BLAH2_ENABLE_NETWORKIQ ON)
   set(BLAH2_BUILT_CR8 0)
   configure_file("${PROJECT_ROOT}/cmake/ReceiverCohort.h.in"
     "${receiver_fixture_dir}/include/ReceiverCohort.h" @ONLY)

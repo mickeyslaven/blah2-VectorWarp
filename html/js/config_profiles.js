@@ -8,6 +8,19 @@
   const finite = value => typeof value === 'number' && Number.isFinite(value);
   const ensure = (parent, key) => object(parent[key]) ? parent[key] : (parent[key] = {});
 
+  // Parse the same receiver address in the setup assistant and the settings API.
+  function networkIqEndpoint(endpoint, ports = {}) {
+    const match = typeof endpoint === 'string' &&
+      /^(gnuradio|pairs|vwiq):\/\/127\.0\.0\.1:([1-9]\d{3,4})(?:\/([a-z0-9_-]{1,31}))?$/.exec(endpoint);
+    if (!match || match[0] !== endpoint || +match[2] < 1024 || +match[2] > 65535 ||
+        (match[1] === 'vwiq') !== Boolean(match[3]))
+      return {error: 'Use gnuradio://127.0.0.1:5555, pairs://127.0.0.1:5555 or vwiq://127.0.0.1:5555/station with port 1024–65535.'};
+    const port = Number(match[2]);
+    if (ports && typeof ports === 'object' && Object.values(ports).includes(port))
+      return {error: 'Port ' + port + ' is used by VectorWarp. Choose a separate listening port.'};
+    return {format: match[1], port};
+  }
+
   // Shift decimal units before parsing: multiplying an already rounded binary
   // float turns valid whole-Hz entries such as 2.000001 MS/s into fractions.
   function scaledInputNumber(value, scale = 1) {
@@ -521,7 +534,7 @@
     return config;
   }
 
-  return {serializeConfig, displayOnlyChange, scaledInputNumber, channelizerStandards, channelizerPresets,
+  return {serializeConfig, displayOnlyChange, networkIqEndpoint, scaledInputNumber, channelizerStandards, channelizerPresets,
     channelizerPreview, scaleDelayBin, effectiveDelayConfig, legacyDelayReferenceRate,
     detectionProfiles, trackingProfiles, gainMode, applyGainMode, clutterMode, applyClutterMode,
     detectionSensitivity, applyDetectionSensitivity, weakTargetMode, applyWeakTargetMode,

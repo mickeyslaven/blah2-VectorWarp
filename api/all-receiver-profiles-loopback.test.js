@@ -116,12 +116,12 @@ function profile(type) {
     fs.writeFileSync(filename, yaml.dump(initial));
     await new Promise((resolve, reject) => { suite.once('error', reject); suite.listen(suitePort, '127.0.0.1', resolve); });
     child = spawn(process.execPath, [path.join(__dirname, 'server.js'), filename], {stdio: ['ignore', 'ignore', 'pipe'],
-      env: {...process.env, BLAH2_RECEIVER_TYPES: 'Kraken,RspDuo,Usrp,HackRF',
+      env: {...process.env, BLAH2_RECEIVER_TYPES: 'Kraken,RspDuo,Usrp,HackRF,NetworkIQ',
         BLAH2_CONFIG_RESTART_COMMAND: JSON.stringify([process.execPath, '-e',
           `require('fs').writeFileSync(${JSON.stringify(marker)}, 'unexpected restart')`])}});
     child.stderr.on('data', value => { stderr += value; });
     const capabilities = await waitForApi(); revision = capabilities.body.configRevision;
-    assert.deepEqual(capabilities.body.compiledLiveTypes, ['Kraken', 'RspDuo', 'Usrp', 'HackRF']);
+    assert.deepEqual(capabilities.body.compiledLiveTypes, ['Kraken', 'RspDuo', 'Usrp', 'HackRF', 'NetworkIQ']);
     assert.equal(capabilities.body.setupRequired, false,
       'a valid numeric Kraken gain must not mark Settings as incomplete');
     let readback = await request('GET', '/api/config');
@@ -130,7 +130,7 @@ function profile(type) {
       'the Settings API must return the numeric gain present at API startup');
     assert.equal(yaml.load(fs.readFileSync(filename, 'utf8')).capture.device.heimdall.gain, 49.6);
 
-    for (const type of ['Kraken', 'RspDuo', 'Usrp', 'HackRF']) {
+    for (const type of ['Kraken', 'RspDuo', 'Usrp', 'HackRF', 'NetworkIQ']) {
       const candidate = profile(type);
       const validation = await request('POST', '/api/config/validate', candidate);
       assert.equal(validation.status, 200, `${type}: ${JSON.stringify(validation.body)}`);
@@ -192,7 +192,7 @@ function profile(type) {
       'cold API startup must return the raw saved gain');
     assert.equal(yaml.load(fs.readFileSync(filename, 'utf8')).capture.device.heimdall.gain, 'keep');
     assert.equal(fs.existsSync(marker), false, 'restart=false must never invoke the restart command');
-    console.log('All four receiver profiles validated and saved through loopback API; only Kraken used a simulated upstream.');
+    console.log('Five receiver profiles validated and saved through the loopback API. Only Kraken used a simulated upstream.');
   } finally {
     if (child) { child.kill('SIGTERM'); if (child.exitCode === null) await new Promise(resolve => child.once('exit', resolve)); }
     await new Promise(resolve => suite.close(resolve));

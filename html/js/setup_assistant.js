@@ -471,7 +471,8 @@
     clips: cfg.capture?.aircraft_clips?.enabled === undefined ? true : Boolean(cfg.capture.aircraft_clips.enabled)
   });
 
-  function receiverHardwareReady(device = {}) {
+  function receiverHardwareReady(device = {}, ports) {
+    if (device.type === 'NetworkIQ') return !configProfiles.networkIqEndpoint(device.endpoint, ports).error;
     if (device.type === 'HackRF')
       return Array.isArray(device.serial) && device.serial.length >= 2 &&
         device.serial.slice(0, 2).every(value => /^[0-9a-f]{1,32}$/i.test(String(value || '')));
@@ -487,11 +488,11 @@
     const clips = config.capture?.aircraft_clips;
     const selected = profiles.find(profile => profile.type === config.capture?.device?.type);
     const receiverConfigured = Boolean(config.capture?.device?.type &&
-      config.capture.device.type !== 'Unconfigured' && receiverHardwareReady(config.capture.device));
+      config.capture.device.type !== 'Unconfigured' && receiverHardwareReady(config.capture.device, config.network?.ports));
     return [
       {title: recorded ? 'Recorded input' : 'Receiver',
         complete: recorded ? topology.processingCapabilities(config).validTopology :
-          receiverConfigured && selected?.liveAvailable !== false,
+          receiverConfigured && Boolean(selected) && selected.liveAvailable !== false,
         detail: !recorded && selected?.liveAvailable === false ? 'Receiver software is not ready' : null},
       {title: 'Tuning', complete: Number(config.capture?.fc) > 0 && Number(config.capture?.fs) > 0},
       {title: 'Sites', complete: configuredSite(config.location?.rx) && configuredTransmitters(config)},
@@ -511,11 +512,12 @@
     const estimate = recordingEstimate(config);
     if (index === 0) {
       const selected = profiles.find(profile => profile.type === config.capture?.device?.type);
-      const hardwareReady = receiverHardwareReady(config.capture?.device);
+      const hardwareReady = receiverHardwareReady(config.capture?.device, config.network?.ports);
       const readiness = !selected ?
         '<p class="setup-wizard-readiness"><strong>Select a receiver above to begin.</strong></p>' :
         selected.liveAvailable === false ?
         '<p class="setup-wizard-readiness warning"><strong>Receiver software required.</strong> Install or build the selected receiver adapter before VectorWarp can start live capture.</p><button type="button" class="button-secondary" data-wizard-receiver-software>Open receiver software setup</button>' :
+        selected.type === 'NetworkIQ' ? '' :
         hardwareReady ?
           '<p class="setup-wizard-readiness good"><strong>Receiver configured.</strong></p>' :
           '<p class="setup-wizard-readiness warning"><strong>Hardware identity required.</strong> Complete the receiver fields below before continuing.</p>';
@@ -523,7 +525,12 @@
       const cleanSerial = value => /^(?:REFERENCE|SURVEILLANCE)_DEVICE_SERIAL_NUMBER$/i.test(String(value || '').trim()) ? '' : value;
       const receiverValue = (key, fallback) => wizardReceiverDraft?.[key] !== undefined ?
         wizardReceiverDraft[key] : fallback;
-      const hardwareFields = device.type === 'HackRF' ?
+      const hardwareFields = device.type === 'NetworkIQ' ?
+        `<label class="setup-wizard-field">Network IQ endpoint
+          <input data-receiver-field="endpoint" aria-describedby="wizard-iq-help" spellcheck="false"
+            autocapitalize="none" autocomplete="off" value="${valueAttr(receiverValue('endpoint',device.endpoint))}">
+        </label>` :
+        device.type === 'HackRF' ?
         `<div class="setup-wizard-fields"><label class="setup-wizard-field">Reference HackRF serial<input data-receiver-field="serial.0" placeholder="Hex serial or unique suffix" value="${valueAttr(receiverValue('serial.0', Array.isArray(device.serial) ? cleanSerial(device.serial[0]) : ''))}"></label><label class="setup-wizard-field">Surveillance HackRF serial<input data-receiver-field="serial.1" placeholder="Hex serial or unique suffix" value="${valueAttr(receiverValue('serial.1', Array.isArray(device.serial) ? cleanSerial(device.serial[1]) : ''))}"></label></div>` :
         !hardwareReady && device.type === 'Usrp' ?
           `<div class="setup-wizard-fields"><label class="setup-wizard-field">USRP device arguments<input data-receiver-field="address" placeholder="type=b200" value="${valueAttr(receiverValue('address', device.address || 'type=b200'))}"></label><label class="setup-wizard-field">USRP subdevice<input data-receiver-field="subdev" placeholder="A:A A:B" value="${valueAttr(receiverValue('subdev', device.subdev || 'A:A A:B'))}"></label></div>` :
@@ -535,7 +542,14 @@
       const conflictPrompt = conflicts.length ?
         `<div class="setup-wizard-readiness warning"><strong>Previous receiver settings need adjustment.</strong> ${escape(conflictSummary)}.<div style="margin-top:8px"><button type="button" class="button-secondary" data-wizard-adapt-receiver>Adapt incompatible settings for ${escape(selected?.label || device.type || 'this receiver')}</button></div></div>` : '';
       const placeholderOption = !selected ? '<option value="" selected disabled>Choose a receiver…</option>' : '';
-      return `<h2>Choose the receiver</h2><label class="setup-wizard-field">Receiver<select data-wizard-receiver title="Detected receivers are selected automatically.">${placeholderOption}${profiles.map(profile => `<option value="${escape(profile.type)}"${profile.type === config.capture?.device?.type ? ' selected' : ''}>${escape(profile.label || profile.type)}</option>`).join('')}</select></label>${readiness}${conflictPrompt}${hardwareFields}`;
+      const receiverField = `<label class="setup-wizard-field">Receiver<select data-wizard-receiver title="Detected receivers are selected automatically only when one is found and no receiver is configured.">${placeholderOption}${profiles.map(profile => `<option value="${escape(profile.type)}"${profile.type === config.capture?.device?.type ? ' selected' : ''}>${escape(profile.label || profile.type)}</option>`).join('')}</select></label>`;
+      const fields = device.type === 'NetworkIQ' ?
+        `<div class="setup-wizard-fields">${receiverField}${hardwareFields}</div>${readiness}${conflictPrompt}
+        <p id="wizard-iq-help" class="setup-wizard-hint" role="status"></p>
+        <p>Match the sender’s output rate and center frequency. For remote input, tunnel the loopback port.</p>
+        <p>Network IQ carries no gain settings. Unequal gains can change automatic antenna selection. Use manual channel roles for comparisons.</p>` :
+        receiverField + readiness + conflictPrompt + hardwareFields;
+      return `<h2>Choose the receiver</h2>${fields}`;
     }
     if (index === 1) {
       const rates = profiles.find(profile => profile.type === config.capture?.device?.type)?.sampleRates || {};
@@ -587,7 +601,7 @@
     const reviewLead = restartAvailable
       ? 'Finish applies these settings and starts the radar.'
       : 'Finish saves these settings. Restart VectorWarp manually to apply them.';
-    return `<h2>Review setup</h2><p>${reviewLead}</p><div class="setup-wizard-review">${checks.map(item => `<div class="${item.complete ? 'complete' : 'incomplete'}"><span>${item.complete ? '✓' : '!'}</span><strong>${escape(item.title)}</strong><small>${item.complete ? 'Ready' : escape(item.detail || 'Needs attention')}</small></div>`).join('')}</div><details class="setup-wizard-automatic"><summary>Automatic features <span class="setup-recommended">RECOMMENDED</span></summary><div class="setup-wizard-options">${option('detection', 'Detect radar returns')}${option('tracker', 'Build persistent tracks')}${option('adsb', 'Compare ADS-B aircraft')}${config.capture?.aircraft_clips ? option('clips', 'Record eligible aircraft clips') : ''}</div></details><p class="setup-wizard-hint">Receiver: <strong>${escape(receiverLabel)}</strong> · ${(Number(config.capture?.fc || 0) / 1e6).toFixed(3)} MHz · ${(Number(config.capture?.fs || 0) / 1e6).toFixed(3)} MS/s</p>`;
+    return `<h2>Review setup</h2><p>${reviewLead}</p><div class="setup-wizard-review">${checks.map(item => `<div class="${item.complete ? 'complete' : 'incomplete'}"><span>${item.complete ? '✓' : '!'}</span><strong>${escape(item.title)}</strong><small>${item.complete ? 'Ready' : escape(item.detail || 'Needs attention')}</small></div>`).join('')}</div><details class="setup-wizard-automatic"><summary>Automatic features <span class="setup-recommended">RECOMMENDED</span></summary><div class="setup-wizard-options">${option('detection', 'Detect radar returns')}${option('tracker', 'Build persistent tracks')}${option('adsb', 'Compare ADS-B aircraft')}${config.capture?.aircraft_clips ? option('clips', 'Record eligible aircraft clips') : ''}</div></details><p class="setup-wizard-hint">Receiver: <strong>${escape(receiverLabel)}</strong>${config.capture?.device?.type === 'NetworkIQ' ? ` · ${escape(config.capture.device.endpoint)}` : ''} · ${(Number(config.capture?.fc || 0) / 1e6).toFixed(3)} MHz · ${(Number(config.capture?.fs || 0) / 1e6).toFixed(3)} MS/s</p>`;
   }
 
   function mountWizard(target, api) {
@@ -625,6 +639,29 @@
     dialog.querySelectorAll('[data-receiver-field]').forEach(input => input.addEventListener('input', () => {
       wizardReceiverDraft = {...(wizardReceiverDraft || {}), [input.dataset.receiverField]: input.value};
     }));
+    const endpoint = dialog.querySelector('[data-receiver-field="endpoint"]');
+    if (endpoint) {
+      const help = dialog.querySelector('#wizard-iq-help');
+      const updateEndpoint = () => {
+        const value = endpoint.value.trim();
+        const {format, port, error} = configProfiles.networkIqEndpoint(value, config.network?.ports);
+        const savedDevice = wizardSnapshot?.capture?.device;
+        const changed = savedDevice?.type !== 'NetworkIQ' || value !== savedDevice.endpoint ||
+          receiverTransitionConflicts(config).length > 0;
+        endpoint.setAttribute('aria-invalid', String(Boolean(error)));
+        help.classList.toggle('warning', Boolean(error));
+        help.textContent = error || (format === 'vwiq' ?
+          'Use this same endpoint with the VectorWarp acquisition sender.' :
+          `Connect a GNU Radio ZMQ PUSH Sink to tcp://127.0.0.1:${port}. Use complex vectors of length ${format === 'pairs' ? '2 (one sample per channel)' : '8192 (4096 reference samples followed by 4096 surveillance samples)'}. Turn off binding and tags.`);
+        dialog.querySelector('[data-wizard-next]').disabled = receiverMissing || Boolean(error);
+        // Sidebar shortcuts must not silently skip an unsaved endpoint edit.
+        dialog.querySelectorAll('[data-wizard-step]').forEach(button => {
+          button.disabled = changed || locked(Number(button.dataset.wizardStep));
+        });
+      };
+      endpoint.addEventListener('input', updateEndpoint);
+      updateEndpoint();
+    }
     if (wizardStep === 1) {
       const fcInput = dialog.querySelector('[data-wizard-fc]');
       const fsInput = dialog.querySelector('[data-wizard-fs]');
@@ -790,7 +827,7 @@
           const numeric = input.type === 'number';
           api.set(['capture', 'device', ...path], numeric ? Number(input.value) : input.value.trim());
         });
-        if (!receiverHardwareReady(config.capture?.device))
+        if (!receiverHardwareReady(config.capture?.device, config.network?.ports))
           throw new Error('Complete the required receiver hardware fields before continuing.');
         wizardVisited.add(0);
       } else if (wizardStep === 1) {
@@ -1024,14 +1061,26 @@
         api.refresh();
         return;
       }
-      const wasUnconfigured = api.getConfig().capture?.device?.type === 'Unconfigured';
+      const initialDevice = api.getConfig().capture?.device?.type;
+      const wasUnconfigured = initialDevice === 'Unconfigured';
       wizardStartedUnconfigured = wasUnconfigured;
-      button.disabled = true; button.textContent = 'Looking for SDR…';
+      button.disabled = true;
+      if (initialDevice !== 'NetworkIQ') button.textContent = 'Looking for SDR…';
       wizardError = ''; wizardNotice = '';
+      let detected = [];
+      if (initialDevice !== 'NetworkIQ' && typeof api.discoverReceivers === 'function') {
+        try { detected = await api.discoverReceivers(); }
+        catch { detected = null; }
+      }
+      // Ignore delayed results for a replaced form or a newer receiver choice.
+      if (target.querySelector('[data-start-setup]') !== button) return;
+      const capture = api.getConfig().capture;
+      if (capture?.device?.type !== initialDevice || capture?.replay?.state) {
+        api.refresh();
+        return;
+      }
       try {
-        const detected = typeof api.discoverReceivers === 'function' ?
-          await api.discoverReceivers() : [];
-        if (detected.length === 1) {
+        if (detected?.length === 1) {
           const receiver = detected[0];
           if (wasUnconfigured) {
             await api.switchReceiver(receiver.type);
@@ -1039,10 +1088,11 @@
           } else if (receiver.type === api.getConfig().capture?.device?.type) {
             wizardNotice = `${receiver.label || receiver.type} is connected.`;
           }
-        } else if (detected.length > 1) {
+        } else if (detected?.length > 1) {
           wizardNotice = `${detected.length} supported receivers were detected. Choose the one to use.`;
         } else if (wasUnconfigured) {
-          wizardNotice = 'No supported receiver was detected automatically. Choose one to configure manually.';
+          wizardNotice = detected ? 'No supported receiver was detected automatically. Choose one to configure manually.' :
+            'Automatic receiver detection was unavailable. You can still choose a receiver manually.';
         }
       } catch (error) {
         if (wasUnconfigured)

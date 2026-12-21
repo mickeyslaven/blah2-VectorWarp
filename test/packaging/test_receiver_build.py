@@ -17,12 +17,12 @@ ROOT = Path(__file__).resolve().parents[2]
 BUILD_SCRIPT = ROOT / "script/build-native.sh"
 INSTALL_SCRIPT = ROOT / "script/install-native.sh"
 RECEIVERS = {
-    "open-test": ("Usrp,HackRF,Kraken", ("OFF", "ON", "ON")),
+    "open-test": ("Usrp,HackRF,Kraken,NetworkIQ", ("OFF", "ON", "ON")),
     "kraken": ("Kraken", ("OFF", "OFF", "OFF")),
     "rspduo": ("RspDuo,Kraken", ("ON", "OFF", "OFF")),
     "usrp": ("Usrp,Kraken", ("OFF", "ON", "OFF")),
     "hackrf": ("HackRF,Kraken", ("OFF", "OFF", "ON")),
-    "all": ("Usrp,HackRF,Kraken", ("OFF", "ON", "ON")),
+    "all": ("Usrp,HackRF,Kraken,NetworkIQ", ("OFF", "ON", "ON")),
 }
 
 
@@ -238,6 +238,7 @@ endif()
                 ], cwd=ROOT, env=environment, text=True, capture_output=True, check=False)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn(f"receivers={receivers}", result.stdout)
+                self.assertIn("-DBLAH2_ENABLE_NETWORKIQ=" + ("ON" if "NetworkIQ" in receivers else "OFF"), result.stdout)
                 for name, flag in zip(("RSPDUO", "USRP", "HACKRF"), flags):
                     self.assertIn(f"-DBLAH2_ENABLE_{name}={flag}", result.stdout)
                 self.assertIn(f"-DBLAH2_LOCAL_BUILD_RSPDUO={'ON' if backend == 'all' else 'OFF'}", result.stdout)
@@ -328,6 +329,9 @@ endif()
         for directory in ("bin", "api", "html", "config-examples", "systemd", "libexec"):
             (artifact / directory).mkdir(parents=True, exist_ok=True)
         executable(artifact / "bin/blah2")
+        if compiled_receivers and "NetworkIQ" in compiled_receivers.split(","):
+            executable(artifact / "bin/blah2-iq-send")
+            executable(artifact / "bin/blah2-receiver-networkiq.so")
         (artifact / "api/server.js").write_text("fixture\n", encoding="utf-8")
         (artifact / "html/index.html").write_text("fixture\n", encoding="utf-8")
         shutil.copy2(ROOT / "config/config.yml", artifact / "config-examples/config.yml")
@@ -564,7 +568,7 @@ endif()
         manifest.write_text(manifest.read_text().replace("local_build_receivers=HackRF\n", ""))
         result = self.install(artifact, self.temp / "missing-local-kit", "--no-systemd", "--preflight")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("three compiled receivers", result.stderr)
+        self.assertIn("the open receivers", result.stderr)
 
     def test_receiver_helper_staging_preserves_separate_root_policy(self):
         artifact = self.make_artifact('kraken', 'Kraken')

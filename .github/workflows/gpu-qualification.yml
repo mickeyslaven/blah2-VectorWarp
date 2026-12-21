@@ -176,13 +176,16 @@ jobs:
           restore-keys: |
             ccache-linux-gpu-qual-
             ccache-linux-ubuntu-24.04-
+      - name: Stage ZeroMQ on older CI images
+        if: startsWith(runner.name, 'vectorwarp-')
+        run: source script/stage-ci-zeromq.sh
       - name: Install build dependencies
         if: "!startsWith(runner.name, 'vectorwarp-')"
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends build-essential ccache cmake curl git \
             ninja-build pkg-config tar unzip zip xz-utils libarmadillo-dev libfftw3-dev \
-            libvulkan-dev glslang-dev glslang-tools libuhd-dev uhd-host libhackrf-dev libusb-1.0-0-dev \
+            libvulkan-dev glslang-dev glslang-tools libuhd-dev uhd-host libhackrf-dev libzmq3-dev libusb-1.0-0-dev \
             libboost-dev libeigen3-dev libssl-dev zlib1g-dev patch
       - name: Build the shared all-receiver artifact
         run: |

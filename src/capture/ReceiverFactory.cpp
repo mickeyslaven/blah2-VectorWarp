@@ -4,7 +4,10 @@
 #include <cstdio>
 #include <stdexcept>
 
-#if defined(BLAH2_MODULE_USRP)
+#if defined(BLAH2_MODULE_NETWORKIQ)
+Source* make_network_iq(const Blah2ReceiverConfig&);
+#define BLAH2_MODULE_NAME "NetworkIQ"
+#elif defined(BLAH2_MODULE_USRP)
 #include "usrp/Usrp.h"
 #define BLAH2_MODULE_NAME "Usrp"
 #elif defined(BLAH2_MODULE_HACKRF)
@@ -98,7 +101,9 @@ Source* create(const Blah2ReceiverConfig* config, char* error, std::size_t capac
         !validChannels || !config->recordingPath || !config->saveIq)
       throw std::invalid_argument("Invalid receiver factory configuration");
     const auto& c = *config;
-#if defined(BLAH2_MODULE_USRP)
+#if defined(BLAH2_MODULE_NETWORKIQ)
+    return make_network_iq(c);
+#elif defined(BLAH2_MODULE_USRP)
     if (!c.address || !c.subdev || !c.antenna[0] || !c.antenna[1])
       throw std::invalid_argument("Both USRP antenna settings, address and subdevice are required");
     return new Usrp(BLAH2_MODULE_NAME, c.frequency, c.sampleRate, c.recordingPath,

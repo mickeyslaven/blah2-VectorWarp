@@ -261,7 +261,7 @@ def main():
     adapters = json.loads(run('/opt/vectorwarp/current/bin/blah2', '--receiver-status'))
     assert adapters['hardwareProbed'] is False
     for item in adapters['receivers']:
-        if item['receiver'] in ('Kraken', 'Usrp', 'HackRF'):
+        if item['receiver'] in ('Kraken', 'Usrp', 'HackRF', 'NetworkIQ'):
             assert item['compiled'] and item['moduleLoadable'], item
     checks.append('packaged open receiver adapters load without the SDRplay SDK')
 
@@ -271,7 +271,7 @@ def main():
     assert neutral_config['capture']['device']['type'] == 'Unconfigured', \
         'Fresh packages must not silently select receiver hardware'
     profiles = {item['type']: item for item in capabilities['deviceProfiles']}
-    assert set(profiles) == {'Kraken', 'RspDuo', 'Usrp', 'HackRF', 'Cr8'}
+    assert set(profiles) == {'Kraken', 'RspDuo', 'Usrp', 'HackRF', 'Cr8', 'NetworkIQ'}
     config = copy.deepcopy(neutral_config)
     rspduo = profiles['RspDuo']
     config['capture']['fs'] = rspduo['sampleRate']

@@ -1333,7 +1333,8 @@ app.get('/api/config/capabilities', async (req, res) => {
     changesRequireRestart: true,
     // Replay validates all file/profile combinations without loading receiver
     // SDKs. Keep every profile editable, while accurately exposing live support.
-    deviceProfiles: getDeviceProfiles().map(item => ({...item,
+    deviceProfiles: getDeviceProfiles().filter(item => item.type !== 'NetworkIQ' ||
+      compiledLiveTypes?.includes(item.type)).map(item => ({...item,
       features: {...item.features,
         residentIntegration: item.features?.residentIntegration === true &&
           residentSelectable,
@@ -1342,7 +1343,7 @@ app.get('/api/config/capabilities', async (req, res) => {
       liveAvailable: !compiledLiveTypes || compiledLiveTypes.includes(item.type) ||
         (item.type === 'RspDuo' && localRspLive)})),
     processingBackends: nativeProcessing,
-    compiledLiveTypes: compiledLiveTypes || getDeviceProfiles().map(item => item.type),
+    compiledLiveTypes: compiledLiveTypes || getDeviceProfiles().map(item => item.type).filter(type => type !== 'NetworkIQ'),
     localBuildLiveTypes: localRspLive ? ['RspDuo'] : [],
     fieldRules: FIELD_RULES,
     receiverSynchronization: {

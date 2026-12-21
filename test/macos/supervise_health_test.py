@@ -357,10 +357,11 @@ class SuperviseHealthTests(unittest.TestCase):
                         {"receiver": "HackRF", "compiled": True},
                         {"receiver": "RspDuo", "compiled": False},
                         {"receiver": "Cr8", "compiled": True},
+                        {"receiver": "NetworkIQ", "compiled": True},
                         {"receiver": "UnknownSdr", "compiled": True},
                     ],
                 },
-                "Kraken,Usrp,HackRF,Cr8",
+                "Kraken,Usrp,HackRF,Cr8,NetworkIQ",
             ),
         ]
         for payload, expected in payloads:

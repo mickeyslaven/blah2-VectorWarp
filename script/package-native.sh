@@ -242,6 +242,8 @@ if [[ $FORMAT == deb ]]; then
     "$STAGE/opt/vectorwarp/current/bin/libblah2-capture-core.so.1"
     "$STAGE/opt/vectorwarp/current/bin/blah2-receiver-usrp.so"
     "$STAGE/opt/vectorwarp/current/bin/blah2-receiver-hackrf.so"
+    "$STAGE/opt/vectorwarp/current/bin/blah2-receiver-networkiq.so"
+    "$STAGE/opt/vectorwarp/current/bin/blah2-iq-send"
     "$STAGE/opt/vectorwarp/runtime/node/bin/node"
   )
   shlib_args=()

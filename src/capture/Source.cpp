@@ -36,6 +36,7 @@ std::string fnv1a64(const std::string& value) {
   return out.str();
 }
 std::string backend_name(const std::string& type) {
+  if(type=="NetworkIQ") return "zmq";
   if(type=="Kraken") return "heimdall-v2";
   if(type=="Cr8") return "libdlcr";
   if(type=="RspDuo") return "sdrplay-api-v3";
@@ -44,6 +45,7 @@ std::string backend_name(const std::string& type) {
   return "test-or-unknown";
 }
 std::string time_source(const std::string& type) {
+  if(type=="NetworkIQ") return "network_iq_relative";
   if(type=="Kraken") return "kraken_heimdall_host_arrival_estimate";
   if(type=="Cr8") return "cr8_libdlcr_unattested_host_callback_counter";
   if(type=="RspDuo") return "sdrplay_callback_sample_counter";
@@ -295,7 +297,7 @@ void Source::close_file()
       if (!pending.empty()) throw std::runtime_error("Recording ended with unpaired input samples");
     recordingWriter->close(); recordedSamples = recordingWriter->samples();
     write_recording_provenance_locked(true);
-    const bool supportedAcquisition = type == "Kraken" || type == "Cr8" || type == "Usrp" || type == "RspDuo" || type == "HackRF";
+    const bool supportedAcquisition = type == "NetworkIQ" || type == "Kraken" || type == "Cr8" || type == "Usrp" || type == "RspDuo" || type == "HackRF";
     std::string acquisitionJson, acquisitionReason;
     if (manualRecordingMetadata && manualRecordingBounded && !manualRecordingFrames.empty() && supportedAcquisition) {
       const auto first = manualRecordingFrames.front().sourceFirst;
@@ -374,7 +376,7 @@ std::string Source::recording_provenance_locked(bool complete) const {
   document.AddMember("frequencyHz",fc,allocator);
   rapidjson::Value device(rapidjson::kObjectType);
   device.AddMember("identitySource","receiverDetails",allocator);
-  device.AddMember("identityReadbackRequired",true,allocator);
+  device.AddMember("identityReadbackRequired",type != "NetworkIQ",allocator);
   document.AddMember("device",device,allocator);
   rapidjson::Value channels(rapidjson::kArrayType);
   for(unsigned channel=0;channel<recordingChannels;++channel) {
@@ -565,7 +567,7 @@ void Source::kill()
   if (type == "RspDuo")
   {
     stop();
-  } else if (type == "HackRF" || type == "Kraken" || type == "Cr8")
+  } else if (type == "HackRF" || type == "Kraken" || type == "Cr8" || type == "NetworkIQ")
   {
     stop();
   }

@@ -8,7 +8,7 @@ const {sourceAddress} = require('./adsb-source');
 const {classifyAdsbSource, SOURCE_CHOICES} = require('./adsb-discovery');
 const {recordErrors} = require('../html/js/kraken_geometry');
 const {evaluateKrakenArray} = require('./kraken-array');
-const {effectiveDelayConfig, temporalConfirmationErrors, channelizerStandards,
+const {effectiveDelayConfig, temporalConfirmationErrors, channelizerStandards, networkIqEndpoint,
   channelizerPreview, trackingProfiles} = require('../html/js/config_profiles');
 const {processingCapabilities, residentReferenceCompatible, regularSurveillancePolygon,
   residentRouteRequested, residentCausalHybridEligible, residentCanonicalFixedShape, experimentalSettingSupport,
@@ -187,6 +187,17 @@ const DEVICE_PROFILES = [
       timing_source: 'internal',
       antenna: ['RX2', 'RX2'], gain: [20, 20]
     }
+  },
+  {
+    type: 'NetworkIQ',
+    label: 'Network IQ',
+    description: 'Two synchronized complex streams from GNU Radio or a VectorWarp sender',
+    experimental: true, hardwareQualified: false,
+    features: {residentIntegration: true},
+    sampleRate: 2000000,
+    sampleRates: {min: 100000, max: 61440000, channels: {min: 2, max: 2}},
+    device: {type: 'NetworkIQ', endpoint: 'gnuradio://127.0.0.1:5555'},
+    process: {performance: {surveillance_workers: 0, fft_threads: 0}}
   },
   {
     type: 'HackRF',
@@ -996,6 +1007,10 @@ function validateConfig(config, baseline = null, options = {}) {
     if (cr8.callback_buffer_samples !== undefined)
       number(cr8.callback_buffer_samples, 'capture.device.cr8.callback_buffer_samples',
         {integer: true, min: 1024, max: 1048576});
+  } else if (device.type === 'NetworkIQ') {
+    const {error} = networkIqEndpoint(device.endpoint, ports);
+    if (error) errors.push('capture.device.endpoint ' + error);
+    if (!Number.isInteger(capture.fs) || capture.fs < 100000 || capture.fs > 61440000) errors.push('Network IQ sample rate must be 100000–61440000 Hz per channel');
   } else if (device.type === 'Usrp') {
     string(device.address, 'capture.device.address');
     if (typeof device.address === 'string' && device.address.trim()) {
@@ -1868,7 +1883,7 @@ function validateConfig(config, baseline = null, options = {}) {
   }
   if (!(replay.state === true && Number.isInteger(replay.channel_count)) &&
       (device.type === 'Usrp' || device.type === 'RspDuo' ||
-       device.type === 'HackRF')) {
+       device.type === 'HackRF' || device.type === 'NetworkIQ')) {
     // Coherent paired receivers use the same processing-topology contract as
     // Kraken even though they do not expose an array channel-count control.
     // In dedicated mode this single channel is the native reference input and

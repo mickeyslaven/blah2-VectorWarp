@@ -93,13 +93,13 @@ local_build_enabled=false
 [[ $local_build_receivers == RspDuo ]] && local_build_enabled=true
 if $TEST_ONLY; then
   [[ $(metadata_field test_only) == true && $(metadata_field backend) == open-test &&
-    $(metadata_field compiled_receivers) == Usrp,HackRF,Kraken && $receiver_types == Usrp,HackRF,Kraken ]] ||
+    $(metadata_field compiled_receivers) == Usrp,HackRF,Kraken,NetworkIQ && $receiver_types == Usrp,HackRF,Kraken,NetworkIQ ]] ||
     die 'test-only smoke requires the exact open-test receiver metadata'
 else
   [[ $(metadata_field test_only) == false && $(metadata_field backend) == all &&
-    $(metadata_field compiled_receivers) == Usrp,HackRF,Kraken &&
+    $(metadata_field compiled_receivers) == Usrp,HackRF,Kraken,NetworkIQ &&
     $local_build_receivers == RspDuo &&
-    $receiver_types == Usrp,HackRF,Kraken &&
+    $receiver_types == Usrp,HackRF,Kraken,NetworkIQ &&
     -f /opt/vectorwarp/current/receiver-source/rspduo/kit.json &&
     -x /opt/vectorwarp/libexec/vectorwarp-build-sdrplay ]] ||
     die 'stable smoke requires the all-receiver package metadata'
@@ -111,7 +111,7 @@ fi
   process.stdin.on("end", () => {
     const report = JSON.parse(body);
     const expected = process.env.EXPECTED_RECEIVERS.split(",");
-    const known = ["Kraken", "RspDuo", "Usrp", "HackRF", "Cr8"];
+    const known = ["Kraken", "RspDuo", "Usrp", "HackRF", "Cr8", "NetworkIQ"];
     if (report.schema !== 1 || report.hardwareProbed !== false || report.receivers?.length !== known.length) process.exit(1);
     const byName = new Map(report.receivers.map(item => [item.receiver, item]));
     if (byName.size !== known.length || known.some(name => !byName.has(name))) process.exit(1);

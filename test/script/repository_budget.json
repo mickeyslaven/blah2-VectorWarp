@@ -31441,6 +31441,950 @@
           208645
         ]
       }
+    },
+    {
+      "owner": "VectorWarp capture, recording and receiver configuration",
+      "purpose": "Capture two synchronized IQ streams through the optional ZeroMQ adapter, run a site worker and support explicit local builds.",
+      "rejected_reuse": "File replay assumes completed recordings. The five-channel HeIMDALL decoder uses different timing, sample formats and control. Reuse the existing receiver loader, radar, recording and federation interfaces.",
+      "cleanup_plan": "Keep one receiver module and one acquisition helper. Consolidate framing if another sender adopts VWIQ. Retire the research launcher once the site manager supports isolated workers.",
+      "changes": {
+        "context_characters:build-integration": [
+          135669,
+          137240
+        ],
+        "context_characters:build-integration/contracts": [
+          2499489,
+          2520528
+        ],
+        "context_characters:build-release": [
+          732168,
+          732625
+        ],
+        "context_characters:build-release/contracts": [
+          502469,
+          503122
+        ],
+        "context_characters:capture-recording": [
+          313325,
+          333894
+        ],
+        "context_characters:configuration-policy": [
+          285699,
+          287386
+        ],
+        "context_characters:evidence-api": [
+          403505,
+          403681
+        ],
+        "context_characters:evidence-api/contracts": [
+          187725,
+          187773
+        ],
+        "context_characters:installation/contracts": [
+          301606,
+          303086
+        ],
+        "context_characters:native-runtime": [
+          272858,
+          273351
+        ],
+        "context_characters:native-runtime/contracts": [
+          385626,
+          385710
+        ],
+        "context_characters:operational-tools": [
+          997642,
+          997970
+        ],
+        "context_characters:operational-tools/contracts": [
+          1229015,
+          1229871
+        ],
+        "context_characters:production": [
+          12701381,
+          12735268
+        ],
+        "context_characters:receiver-control-api": [
+          217259,
+          218394
+        ],
+        "context_characters:recording-api/contracts": [
+          60374,
+          60422
+        ],
+        "context_characters:replay-evidence-tools": [
+          301588,
+          306526
+        ],
+        "context_characters:replay-evidence-tools/contracts": [
+          195778,
+          332123
+        ],
+        "context_characters:runtime-api": [
+          868140,
+          869575
+        ],
+        "context_characters:runtime-api/contracts": [
+          1309140,
+          1311839
+        ],
+        "context_characters:ui-presentation/contracts": [
+          857351,
+          858497
+        ],
+        "context_characters:ui-settings": [
+          365068,
+          366166
+        ],
+        "context_characters:ui-settings/contracts": [
+          63562,
+          63610
+        ],
+        "context_contract:build-integration->src/capture/NetworkFrame.h": [
+          0,
+          1
+        ],
+        "context_contract:build-integration->src/capture/NetworkIQ.cpp": [
+          0,
+          1
+        ],
+        "context_contract:build-integration->src/capture/NetworkSender.cpp": [
+          0,
+          1
+        ],
+        "context_contract:replay-evidence-tools->api/config-manager.js": [
+          0,
+          1
+        ],
+        "context_dynamic:operational-tools": [
+          631,
+          633
+        ],
+        "context_files:build-integration/contracts": [
+          97,
+          100
+        ],
+        "context_files:capture-recording": [
+          29,
+          32
+        ],
+        "context_files:production": [
+          701,
+          705
+        ],
+        "context_files:replay-evidence-tools": [
+          23,
+          24
+        ],
+        "context_files:replay-evidence-tools/contracts": [
+          13,
+          14
+        ],
+        "context_imports:build-integration": [
+          149,
+          152
+        ],
+        "context_imports:replay-evidence-tools": [
+          15,
+          16
+        ],
+        "context_lines:build-integration": [
+          2410,
+          2439
+        ],
+        "context_lines:build-integration/contracts": [
+          50651,
+          51131
+        ],
+        "context_lines:build-release": [
+          14313,
+          14322
+        ],
+        "context_lines:build-release/contracts": [
+          10260,
+          10271
+        ],
+        "context_lines:capture-recording": [
+          6778,
+          7248
+        ],
+        "context_lines:configuration-policy": [
+          4073,
+          4095
+        ],
+        "context_lines:evidence-api": [
+          7396,
+          7398
+        ],
+        "context_lines:evidence-api/contracts": [
+          3329,
+          3330
+        ],
+        "context_lines:installation/contracts": [
+          5083,
+          5104
+        ],
+        "context_lines:native-runtime": [
+          4820,
+          4830
+        ],
+        "context_lines:native-runtime/contracts": [
+          8340,
+          8341
+        ],
+        "context_lines:operational-tools": [
+          18566,
+          18571
+        ],
+        "context_lines:operational-tools/contracts": [
+          22357,
+          22368
+        ],
+        "context_lines:production": [
+          242448,
+          243152
+        ],
+        "context_lines:receiver-control-api": [
+          3980,
+          3995
+        ],
+        "context_lines:recording-api/contracts": [
+          1001,
+          1002
+        ],
+        "context_lines:replay-evidence-tools": [
+          5713,
+          5819
+        ],
+        "context_lines:replay-evidence-tools/contracts": [
+          3874,
+          6046
+        ],
+        "context_lines:runtime-api": [
+          16239,
+          16260
+        ],
+        "context_lines:runtime-api/contracts": [
+          23220,
+          23258
+        ],
+        "context_lines:ui-presentation/contracts": [
+          13604,
+          13619
+        ],
+        "context_lines:ui-settings": [
+          6082,
+          6096
+        ],
+        "context_lines:ui-settings/contracts": [
+          1064,
+          1065
+        ],
+        "context_tokens:build-integration": [
+          21154,
+          21405
+        ],
+        "context_tokens:build-integration/contracts": [
+          608917,
+          614919
+        ],
+        "context_tokens:build-release": [
+          181566,
+          181678
+        ],
+        "context_tokens:build-release/contracts": [
+          119864,
+          120010
+        ],
+        "context_tokens:capture-recording": [
+          75982,
+          81921
+        ],
+        "context_tokens:configuration-policy": [
+          68292,
+          68842
+        ],
+        "context_tokens:evidence-api": [
+          92691,
+          92723
+        ],
+        "context_tokens:evidence-api/contracts": [
+          46611,
+          46623
+        ],
+        "context_tokens:installation/contracts": [
+          70418,
+          70900
+        ],
+        "context_tokens:native-runtime": [
+          53891,
+          53962
+        ],
+        "context_tokens:native-runtime/contracts": [
+          96180,
+          96203
+        ],
+        "context_tokens:operational-tools": [
+          244810,
+          244882
+        ],
+        "context_tokens:operational-tools/contracts": [
+          293055,
+          293301
+        ],
+        "context_tokens:production": [
+          3183522,
+          3193021
+        ],
+        "context_tokens:receiver-control-api": [
+          52441,
+          52711
+        ],
+        "context_tokens:recording-api/contracts": [
+          14075,
+          14087
+        ],
+        "context_tokens:replay-evidence-tools": [
+          67519,
+          69049
+        ],
+        "context_tokens:replay-evidence-tools/contracts": [
+          48275,
+          80043
+        ],
+        "context_tokens:runtime-api": [
+          208645,
+          209047
+        ],
+        "context_tokens:runtime-api/contracts": [
+          313850,
+          314601
+        ],
+        "context_tokens:ui-presentation/contracts": [
+          225733,
+          226015
+        ],
+        "context_tokens:ui-settings": [
+          91869,
+          92139
+        ],
+        "context_tokens:ui-settings/contracts": [
+          15175,
+          15187
+        ],
+        "files:script": [
+          123,
+          124
+        ],
+        "files:src": [
+          291,
+          294
+        ],
+        "lines:api": [
+          41786,
+          41846
+        ],
+        "lines:cmake": [
+          1596,
+          1608
+        ],
+        "lines:html": [
+          18364,
+          18379
+        ],
+        "lines:root": [
+          795,
+          812
+        ],
+        "lines:script": [
+          31820,
+          31940
+        ],
+        "lines:src": [
+          106147,
+          106627
+        ],
+        "oversized_bytes:api/config-manager.js": [
+          135010,
+          136367
+        ],
+        "oversized_bytes:api/evidence-statistics.js": [
+          192412,
+          192588
+        ],
+        "oversized_bytes:api/server.js": [
+          163825,
+          163952
+        ],
+        "oversized_bytes:html/js/config_ui.js": [
+          234287,
+          235386
+        ],
+        "oversized_bytes:src/blah2.cpp": [
+          272858,
+          273351
+        ],
+        "oversized_lines:api/config-manager.js": [
+          2152,
+          2172
+        ],
+        "oversized_lines:api/evidence-statistics.js": [
+          3389,
+          3391
+        ],
+        "oversized_lines:api/server.js": [
+          2909,
+          2910
+        ],
+        "oversized_lines:html/js/config_ui.js": [
+          4214,
+          4228
+        ],
+        "oversized_lines:src/blah2.cpp": [
+          4820,
+          4830
+        ]
+      }
+    },
+    {
+      "owner": "VectorWarp Settings and receiver setup",
+      "purpose": "Configure a Network IQ endpoint in setup and protect a manual input selection from delayed SDR discovery.",
+      "rejected_reuse": "The generic hardware fields cannot check loopback framing, listening port conflicts or source pairing. Both the wizard and API reuse one validator in config_profiles.js.",
+      "cleanup_plan": "Keep the shared endpoint contract in config profiles. Fold the network field into the generic receiver renderer when it can validate transport endpoints and show sender instructions.",
+      "changes": {
+        "context_characters:configuration-policy": [
+          287386,
+          287599
+        ],
+        "context_characters:evidence-api/contracts": [
+          187773,
+          188575
+        ],
+        "context_characters:installation/contracts": [
+          303086,
+          302602
+        ],
+        "context_characters:operational-tools/contracts": [
+          1229871,
+          1229766
+        ],
+        "context_characters:production": [
+          12735268,
+          12738708
+        ],
+        "context_characters:replay-evidence-tools/contracts": [
+          332123,
+          331639
+        ],
+        "context_characters:runtime-api/contracts": [
+          1311839,
+          1312157
+        ],
+        "context_characters:ui-presentation/contracts": [
+          858497,
+          862526
+        ],
+        "context_characters:ui-settings": [
+          366166,
+          369393
+        ],
+        "context_characters:ui-settings/contracts": [
+          63610,
+          64412
+        ],
+        "context_characters:ui-shared/contracts": [
+          29944,
+          30746
+        ],
+        "context_lines:configuration-policy": [
+          4095,
+          4103
+        ],
+        "context_lines:evidence-api/contracts": [
+          3330,
+          3343
+        ],
+        "context_lines:installation/contracts": [
+          5104,
+          5099
+        ],
+        "context_lines:production": [
+          243152,
+          243207
+        ],
+        "context_lines:replay-evidence-tools/contracts": [
+          6046,
+          6041
+        ],
+        "context_lines:runtime-api/contracts": [
+          23258,
+          23266
+        ],
+        "context_lines:ui-presentation/contracts": [
+          13619,
+          13679
+        ],
+        "context_lines:ui-settings": [
+          6096,
+          6143
+        ],
+        "context_lines:ui-settings/contracts": [
+          1065,
+          1078
+        ],
+        "context_lines:ui-shared/contracts": [
+          531,
+          544
+        ],
+        "context_tokens:configuration-policy": [
+          68842,
+          68896
+        ],
+        "context_tokens:evidence-api/contracts": [
+          46623,
+          46912
+        ],
+        "context_tokens:installation/contracts": [
+          70900,
+          70685
+        ],
+        "context_tokens:operational-tools/contracts": [
+          293301,
+          293281
+        ],
+        "context_tokens:production": [
+          3193021,
+          3193890
+        ],
+        "context_tokens:replay-evidence-tools/contracts": [
+          80043,
+          79828
+        ],
+        "context_tokens:runtime-api/contracts": [
+          314601,
+          314675
+        ],
+        "context_tokens:ui-presentation/contracts": [
+          226015,
+          227119
+        ],
+        "context_tokens:ui-settings": [
+          92139,
+          92954
+        ],
+        "context_tokens:ui-settings/contracts": [
+          15187,
+          15476
+        ],
+        "context_tokens:ui-shared/contracts": [
+          7061,
+          7350
+        ],
+        "lines:api": [
+          41846,
+          41841
+        ],
+        "lines:html": [
+          18379,
+          18439
+        ],
+        "oversized_bytes:api/config-manager.js": [
+          136367,
+          135881
+        ],
+        "oversized_bytes:html/js/config_ui.js": [
+          235386,
+          235413
+        ],
+        "oversized_lines:api/config-manager.js": [
+          2172,
+          2167
+        ]
+      }
+    },
+    {
+      "owner": "VectorWarp evidence, native runtime and receiver setup",
+      "purpose": "Enforce projection time and truth integrity before association, use the current interval's dequeue time after channel reassignment and flag missing Network IQ gain metadata.",
+      "rejected_reuse": "The post-assignment audit is too late to keep stale projections from competing. The registration and radar paths now share the existing per-frame timestamp, and the setup note uses the existing receiver panel.",
+      "cleanup_plan": "Keep one projection check in evidence statistics and a single timestamp per interval. Remove the gain warning if the wire format and receiver ever validate per-channel gain.",
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          2520528,
+          2520485
+        ],
+        "context_characters:evidence-api": [
+          403681,
+          404213
+        ],
+        "context_characters:native-runtime": [
+          273351,
+          273308
+        ],
+        "context_characters:production": [
+          12738708,
+          12739303
+        ],
+        "context_characters:runtime-api/contracts": [
+          1312157,
+          1312689
+        ],
+        "context_characters:ui-presentation/contracts": [
+          862526,
+          862632
+        ],
+        "context_characters:ui-settings": [
+          369393,
+          369499
+        ],
+        "context_lines:build-integration/contracts": [
+          51131,
+          51127
+        ],
+        "context_lines:evidence-api": [
+          7398,
+          7407
+        ],
+        "context_lines:native-runtime": [
+          4830,
+          4826
+        ],
+        "context_lines:production": [
+          243207,
+          243213
+        ],
+        "context_lines:runtime-api/contracts": [
+          23266,
+          23275
+        ],
+        "context_lines:ui-presentation/contracts": [
+          13679,
+          13680
+        ],
+        "context_lines:ui-settings": [
+          6143,
+          6144
+        ],
+        "context_tokens:build-integration/contracts": [
+          614919,
+          614900
+        ],
+        "context_tokens:evidence-api": [
+          92723,
+          92834
+        ],
+        "context_tokens:native-runtime": [
+          53962,
+          53943
+        ],
+        "context_tokens:production": [
+          3193890,
+          3194003
+        ],
+        "context_tokens:runtime-api/contracts": [
+          314675,
+          314786
+        ],
+        "context_tokens:ui-presentation/contracts": [
+          227119,
+          227140
+        ],
+        "context_tokens:ui-settings": [
+          92954,
+          92975
+        ],
+        "lines:api": [
+          41841,
+          41850
+        ],
+        "lines:html": [
+          18439,
+          18440
+        ],
+        "lines:src": [
+          106627,
+          106623
+        ],
+        "oversized_bytes:api/evidence-statistics.js": [
+          192588,
+          193120
+        ],
+        "oversized_bytes:src/blah2.cpp": [
+          273351,
+          273308
+        ],
+        "oversized_lines:api/evidence-statistics.js": [
+          3391,
+          3400
+        ],
+        "oversized_lines:src/blah2.cpp": [
+          4830,
+          4826
+        ]
+      }
+    },
+    {
+      "owner": "VectorWarp capture, receiver setup and native distribution",
+      "purpose": "Qualify incoming raw IQ rate before admission, expose startup and recovery in Settings, and include the adapter and sender in full native builds.",
+      "rejected_reuse": "Hardware clock qualification needs device timestamps absent from raw IQ. A fixed wait cannot distinguish slow or stalled senders. Keep one live capture pipeline and one artifact plan.",
+      "cleanup_plan": "Keep raw timing inside the adapter. Retire historical manifest handling when those upgrades expire and consolidate status rendering with the next receiver UI reduction.",
+      "changes": {
+        "context_characters:build-integration": [
+          137240,
+          137287
+        ],
+        "context_characters:build-integration/contracts": [
+          2520485,
+          2524161
+        ],
+        "context_characters:build-release": [
+          732625,
+          734708
+        ],
+        "context_characters:build-release/contracts": [
+          503122,
+          503288
+        ],
+        "context_characters:capture-recording": [
+          333894,
+          337570
+        ],
+        "context_characters:configuration-policy": [
+          287599,
+          287637
+        ],
+        "context_characters:evidence-api/contracts": [
+          188575,
+          188613
+        ],
+        "context_characters:installation": [
+          191881,
+          191986
+        ],
+        "context_characters:operational-tools": [
+          997970,
+          998232
+        ],
+        "context_characters:operational-tools/contracts": [
+          1229766,
+          1231716
+        ],
+        "context_characters:production": [
+          12739303,
+          12747296
+        ],
+        "context_characters:replay-evidence-tools": [
+          306526,
+          306741
+        ],
+        "context_characters:runtime-api": [
+          869575,
+          870513
+        ],
+        "context_characters:runtime-api/contracts": [
+          1312689,
+          1312727
+        ],
+        "context_characters:ui-presentation/contracts": [
+          862632,
+          863299
+        ],
+        "context_characters:ui-settings": [
+          369499,
+          370128
+        ],
+        "context_characters:ui-settings/contracts": [
+          64412,
+          64450
+        ],
+        "context_characters:ui-shared/contracts": [
+          30746,
+          30784
+        ],
+        "context_contract:operational-tools->script/stage-ci-zeromq.sh": [
+          0,
+          1
+        ],
+        "context_files:build-release": [
+          47,
+          48
+        ],
+        "context_files:operational-tools/contracts": [
+          65,
+          66
+        ],
+        "context_files:production": [
+          705,
+          706
+        ],
+        "context_imports:operational-tools": [
+          86,
+          87
+        ],
+        "context_lines:build-integration": [
+          2439,
+          2440
+        ],
+        "context_lines:build-integration/contracts": [
+          51127,
+          51205
+        ],
+        "context_lines:build-release": [
+          14322,
+          14356
+        ],
+        "context_lines:build-release/contracts": [
+          10271,
+          10274
+        ],
+        "context_lines:capture-recording": [
+          7248,
+          7326
+        ],
+        "context_lines:installation": [
+          3759,
+          3762
+        ],
+        "context_lines:operational-tools": [
+          18571,
+          18576
+        ],
+        "context_lines:operational-tools/contracts": [
+          22368,
+          22399
+        ],
+        "context_lines:production": [
+          243213,
+          243358
+        ],
+        "context_lines:replay-evidence-tools": [
+          5819,
+          5824
+        ],
+        "context_lines:runtime-api": [
+          16260,
+          16271
+        ],
+        "context_lines:ui-presentation/contracts": [
+          13680,
+          13688
+        ],
+        "context_lines:ui-settings": [
+          6144,
+          6152
+        ],
+        "context_tokens:build-integration": [
+          21405,
+          21415
+        ],
+        "context_tokens:build-integration/contracts": [
+          614900,
+          615780
+        ],
+        "context_tokens:build-release": [
+          181678,
+          182299
+        ],
+        "context_tokens:build-release/contracts": [
+          120010,
+          120054
+        ],
+        "context_tokens:capture-recording": [
+          81921,
+          82801
+        ],
+        "context_tokens:configuration-policy": [
+          68896,
+          68909
+        ],
+        "context_tokens:evidence-api/contracts": [
+          46912,
+          46925
+        ],
+        "context_tokens:installation": [
+          50412,
+          50439
+        ],
+        "context_tokens:operational-tools": [
+          244882,
+          244949
+        ],
+        "context_tokens:operational-tools/contracts": [
+          293281,
+          293867
+        ],
+        "context_tokens:production": [
+          3194003,
+          3196100
+        ],
+        "context_tokens:replay-evidence-tools": [
+          69049,
+          69089
+        ],
+        "context_tokens:runtime-api": [
+          209047,
+          209328
+        ],
+        "context_tokens:runtime-api/contracts": [
+          314786,
+          314799
+        ],
+        "context_tokens:ui-presentation/contracts": [
+          227140,
+          227311
+        ],
+        "context_tokens:ui-settings": [
+          92975,
+          93133
+        ],
+        "context_tokens:ui-settings/contracts": [
+          15476,
+          15489
+        ],
+        "context_tokens:ui-shared/contracts": [
+          7350,
+          7363
+        ],
+        "files:script": [
+          124,
+          125
+        ],
+        "lines:Formula": [
+          172,
+          173
+        ],
+        "lines:api": [
+          41850,
+          41861
+        ],
+        "lines:cmake": [
+          1608,
+          1609
+        ],
+        "lines:html": [
+          18440,
+          18448
+        ],
+        "lines:packaging": [
+          1756,
+          1758
+        ],
+        "lines:script": [
+          31940,
+          31984
+        ],
+        "lines:src": [
+          106623,
+          106701
+        ],
+        "oversized_bytes:html/js/config_ui.js": [
+          235413,
+          235894
+        ],
+        "oversized_lines:html/js/config_ui.js": [
+          4228,
+          4234
+        ]
+      }
     }
   ]
 }

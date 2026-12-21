@@ -33,7 +33,7 @@ HOST, PORT_NAMES = SESSION.HOST, SESSION.PORT_NAMES
 MAX_RETAINED_OUTPUT = SESSION.MAX_RETAINED_OUTPUT
 free_listener, SinkGroup, StatusServer = SESSION.free_listener, SESSION.SinkGroup, SESSION.StatusServer
 json_values, assert_finite = SESSION.json_values, SESSION.assert_finite
-RSP_TYPES = ("RspDuo", "Usrp", "HackRF")
+RSP_TYPES = ("RspDuo", "Usrp", "HackRF", "NetworkIQ")
 
 
 def replay_env(base=None):
@@ -157,6 +157,8 @@ def config(receiver, channels, recording, api_port, sink_ports, loop=False, mism
     elif receiver == "RspDuo":
         device.update(agcSetPoint=-20, bandwidthNumber=5, gainReduction=[50, 45],
                       lnaState=1, dabNotch=False, rfNotch=False)
+    elif receiver == "NetworkIQ":
+        device.update(endpoint="gnuradio://127.0.0.1:5555")
     elif receiver == "Usrp":
         device.update(address="type=b200", subdev="A:A A:B", antenna=["RX2", "RX2"], gain=[20.0, 20.0])
     elif receiver == "HackRF":
@@ -521,6 +523,7 @@ def assert_processor_outputs(sinks, receiver, minimum_cpis=1, expected_cpis=None
         "RspDuo": "sdrplay_callback_sample_counter",
         "Usrp": "usrp_uhd_device_time",
         "HackRF": "hackrf_shared_trigger_relative_sample_epoch",
+        "NetworkIQ": "network_iq_relative",
     }
     expected = {
         "schema": "vectorwarp-event-time-v1", "source": sources[receiver],

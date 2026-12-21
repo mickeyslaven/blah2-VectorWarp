@@ -96,7 +96,7 @@ function receiverStatusFromJson(text) {
   try { report = JSON.parse(text); }
   catch (_) { throw new Error('Invalid receiver capability report.'); }
   const required = ['Kraken', 'RspDuo', 'Usrp', 'HackRF'];
-  const allowed = new Set([...required, 'Cr8']);
+  const allowed = new Set([...required, 'Cr8', 'NetworkIQ']);
   if (!report || typeof report !== 'object' || Array.isArray(report) ||
       Object.keys(report).some(key => !['schema', 'hardwareProbed', 'receivers'].includes(key)) || report.schema !== 1 ||
       !Array.isArray(report.receivers) || report.receivers.length < required.length ||

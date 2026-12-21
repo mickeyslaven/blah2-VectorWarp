@@ -491,7 +491,7 @@ bool read_acquisition(const RecordingMetadata& metadata, RecordingProvenance& re
     if (!doc.HasMember(item.first) || !doc[item.first].IsUint() || doc[item.first].GetUint() != item.second)
       fail("Recording acquisition RF dimensions differ from IQ header");
   const auto receiver = json_string(doc, "receiver");
-  if (receiver != "Kraken" && receiver != "Cr8" && receiver != "Usrp" && receiver != "HackRF" && receiver != "RspDuo")
+  if (receiver != "Kraken" && receiver != "Cr8" && receiver != "NetworkIQ" && receiver != "Usrp" && receiver != "HackRF" && receiver != "RspDuo")
     fail("Recording acquisition receiver is unsupported");
   if (receiver != "Kraken" && receiver != "Cr8" && metadata.channels != 2)
     fail("Recording acquisition receiver topology requires two input channels");
@@ -667,7 +667,8 @@ bool read_acquisition(const RecordingMetadata& metadata, RecordingProvenance& re
     for (const auto id : context.surveillanceChannels) arrayGeometryComplete = arrayGeometryComplete && located.count(id);
   }
   const bool geometryComplete = context.referenceMode != "array_eigenbeam" || arrayGeometryComplete;
-  result.exactAcquisition = positions && topologyComplete && geometryComplete &&
+  // A network identity and relative sample counter cannot attest RF acquisition.
+  result.exactAcquisition = receiver != "NetworkIQ" && positions && topologyComplete && geometryComplete &&
     appliedGains && gains.size() == metadata.channels &&
     !doc["receiverDetails"].ObjectEmpty() && acquisition::sha256(context.configurationSha256) &&
     acquisition::sha256(context.codeSha256);
@@ -675,6 +676,7 @@ bool read_acquisition(const RecordingMetadata& metadata, RecordingProvenance& re
   const auto missing = [&](bool available, const char* reason) {
     if (!available) { if (!result.acquisitionReason.empty()) result.acquisitionReason += "; "; result.acquisitionReason += reason; }
   };
+  missing(receiver != "NetworkIQ", "network RF acquisition is unverified");
   missing(positions, "Source-aligned sample/frame lineage unavailable");
   missing(topologyComplete, "Configured channel roles unavailable");
   missing(geometryComplete, "Confirmed array geometry unavailable");

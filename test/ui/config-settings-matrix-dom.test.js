@@ -279,6 +279,11 @@ async function saveAndAssert(label, expected) {
       'capture.device.gain_vga': [10, 12], 'capture.device.amp_enable': [true, true],
       'capture.device.type': 'HackRF'});
 
+    window.switchDevice('NetworkIQ');
+    setScalar('capture.device.endpoint', 'gnuradio://127.0.0.1:5210');
+    await saveAndAssert('NetworkIQ', {'capture.device.endpoint': 'gnuradio://127.0.0.1:5210',
+      'capture.device.type': 'NetworkIQ'});
+
     window.switchDevice('Usrp');
     assert.ok(field('capture.aircraft_clips.enabled'),
       'Automatic aircraft IQ clips are receiver independent');
@@ -358,8 +363,8 @@ async function saveAndAssert(label, expected) {
       'process.reference_synthesis.diagonal_loading'
     ];
     for (const key of requiredCoverage) assert.ok(covered.has(key), `Coverage gate: ${key} was saved and re-rendered`);
-    assert.ok(writes >= 5, 'Common and four receiver/synthesis profiles round-tripped; unavailable legacy fields were read-only.');
-    for (const receiver of ['Kraken', 'Usrp', 'RspDuo', 'HackRF']) {
+    assert.ok(writes >= 6, 'Common and five receiver/synthesis profiles round-tripped; unavailable legacy fields were read-only.');
+    for (const receiver of ['Kraken', 'Usrp', 'RspDuo', 'HackRF', 'NetworkIQ']) {
       window.switchDevice(receiver);
       for (const [key, rule] of Object.entries(FIELD_RULES)) {
         if (!rule.control?.scale) continue;

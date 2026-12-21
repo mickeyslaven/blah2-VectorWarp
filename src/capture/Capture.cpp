@@ -14,7 +14,7 @@
 extern volatile sig_atomic_t STOP_SIGNAL;
 
 // constants
-const std::string Capture::VALID_TYPE[5] = {"RspDuo", "Usrp", "HackRF", "Kraken", "Cr8"};
+const std::string Capture::VALID_TYPE[6] = {"RspDuo", "Usrp", "HackRF", "Kraken", "Cr8", "NetworkIQ"};
 
 // constructor
 Capture::Capture(std::string _type, uint32_t _fs, uint32_t _fc, std::string _path)
@@ -457,7 +457,7 @@ std::string Capture::status_json() const {
     document.AddMember("pairedCpiDropped", queue.discardedSamples, a);
     document.AddMember("pairedCpiTrailingSamples", queue.trailingSamples, a);
   }
-  if ((type == "RspDuo" || type == "Usrp" || type == "HackRF" || type == "Cr8") &&
+  if ((type == "RspDuo" || type == "Usrp" || type == "HackRF" || type == "Cr8" || network_input()) &&
       receiverReady && device) {
     const auto receiptJson = blah2::receiver_startup_receipt(device);
     rapidjson::Document receipt;
@@ -505,7 +505,11 @@ blah2::ReceiverSource Capture::factory_source(const std::string& type,
     // Adapter constructors copy these strings during the synchronous call.
     std::string address, subdev, timingSource = "internal", antenna[2], serial[2], rspduoSerial;
     std::string cr8Serial, cr8ClockSource = "internal";
-    if (type == VALID_TYPE[0])
+    if (type == VALID_TYPE[5]) {
+      config["endpoint"] >> address;
+      settings.address = address.c_str();
+    }
+    else if (type == VALID_TYPE[0])
     {
         if (config.has_child("serial")) config["serial"] >> rspduoSerial;
         settings.rspduoSerial = rspduoSerial.c_str();

@@ -145,6 +145,7 @@ if $RUN_BROWSER; then
     "node test/browser/locations.cjs" \
     "VECTORWARP_SCREENSHOT_DIR='$browser_out/screenshots/fusion' node test/browser/fusion-responsive.cjs" \
     "node test/browser/statistics.cjs" \
+    "node test/browser/network-iq.cjs" \
     "node test/browser/all-routes-layout.cjs"
 fi
 
@@ -187,6 +188,7 @@ podman run --rm --cpus=8 --memory=8g --memory-swap=12g --pids-limit=2048 \
   --volume="$WORK:/work:rw" --volume=/var/lib/vectorwarp-ci-cache:/cache:rw \
   --entrypoint /bin/bash localhost/vectorwarp-actions-ubuntu24-ci:v1 -euo pipefail -c '
     cd /work
+    source script/stage-ci-zeromq.sh
     export VCPKG_FORCE_SYSTEM_BINARIES=1
     export VCPKG_DEFAULT_BINARY_CACHE=/cache/vcpkg
     export VCPKG_BINARY_SOURCES="clear;files,/cache/vcpkg,readwrite"

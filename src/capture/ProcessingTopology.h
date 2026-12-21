@@ -19,7 +19,7 @@ inline Adapter adapter(const std::string& type) {
   if (type == "Kraken") return {true, true, true, 5};
   if (type == "Cr8") return {true, true, false, 8};
   if (type == "Usrp" || type == "RspDuo") return {true, false, false, 2};
-  if (type == "HackRF") return {false, false, false, 2};
+  if (type == "NetworkIQ" || type == "HackRF") return {false, false, false, 2};
   throw std::invalid_argument("Unknown capture adapter topology");
 }
 

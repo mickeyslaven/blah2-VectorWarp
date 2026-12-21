@@ -6,13 +6,17 @@ const net = require('net');
 // manager imports. Host observation is supplied by a narrow read-only adapter;
 // setup is a plan only.
 
-const RECEIVER_TYPES = Object.freeze(['Kraken', 'Cr8', 'RspDuo', 'Usrp', 'HackRF']);
+const RECEIVER_TYPES = Object.freeze(['Kraken', 'Cr8', 'RspDuo', 'Usrp', 'HackRF', 'NetworkIQ']);
 const MAX_DOCUMENT_BYTES = 262144;
 const MAX_USB_DEVICES = 64;
 const MAX_TEXT = 160;
 const DEFAULT_TIMEOUT_MS = 1000;
 
 const DEFINITIONS = Object.freeze({
+  NetworkIQ: Object.freeze({
+    label: 'Network IQ', dependency: 'libzmq', sourceSupported: true, direct: false,
+    experimental: true, service: null
+  }),
   Kraken: Object.freeze({
     label: 'KrakenSDR Suite V2 (5 channels)',
     dependency: 'kraken-suite-v2',
@@ -95,6 +99,9 @@ const SETTINGS_SYNC = Object.freeze({
   ].map(configField => Object.freeze({configField, authority: 'vectorwarp',
     direction: 'direct-tuning', confirmation: 'processor-startup-uhd-readback',
     hardwareReadback: true, physicalRfVerified: false}))),
+  NetworkIQ: Object.freeze(['capture.fc', 'capture.fs', 'capture.device.endpoint'].map(configField =>
+    Object.freeze({configField, authority: 'external', direction: 'receive-only',
+      confirmation: 'stream-status', hardwareReadback: false, physicalRfVerified: false}))),
   HackRF: Object.freeze([
     'capture.fc', 'capture.fs', 'capture.device.serial',
     'capture.device.gain_lna', 'capture.device.gain_vga',
@@ -222,6 +229,7 @@ function normalizeUsbInventory(value) {
 }
 
 function usbMatches(type, device) {
+  if (type === 'NetworkIQ') return false;
   const product = device.product || '';
   const manufacturer = device.manufacturer || '';
   if (type === 'RspDuo') return /\brspduo\b/i.test(product) &&
@@ -367,7 +375,7 @@ function normalizeNativeReceiverStatus(value) {
   const result = {};
   for (const type of RECEIVER_TYPES) {
     const item = value[type];
-    if (item === undefined && type === 'Cr8') continue;
+    if (item === undefined && (type === 'Cr8' || type === 'NetworkIQ')) continue;
     if (!plainObject(item)) throw new Error(`Native receiver status for ${type} is invalid.`);
     exactKeys(item, ['builtIn', 'compiled', 'moduleLoadable', 'localBuildable', 'error'], `nativeStatus.${type}`);
     if (typeof item.builtIn !== 'boolean' || typeof item.compiled !== 'boolean' ||
@@ -599,7 +607,8 @@ function createReceiverManager(options = {}) {
       }
     }
 
-    const receivers = RECEIVER_TYPES.map(type => {
+    const receivers = RECEIVER_TYPES.filter(type => type !== 'NetworkIQ' || nativeStatus?.NetworkIQ ||
+      request.compiledLiveTypes.has(type) || request.configuredType === type).map(type => {
       const configured = request.configuredType === type;
       const locality = localityFor(type, configured, request.config);
       const modelMatches = usb.filter(device => usbMatches(type, device));

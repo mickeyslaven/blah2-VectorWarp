@@ -42,6 +42,7 @@ function validDifferent(key, current, rule) {
     'capture.aircraft_clips.maximum_elevation_deg': 89,
     'capture.device.heimdall.port': 8093, 'capture.device.heimdall.control_port': 8094,
     'capture.device.heimdall.gain': -1, 'capture.device.heimdall.gain_control': 'fixed',
+    'capture.device.endpoint': 'vwiq://127.0.0.1:5601/lab',
     'capture.device.address': 'type=b200,serial=0000000000000001',
     'capture.device.subdev': 'A:B A:A', 'capture.device.serial': ['0000000000000003','0000000000000004'],
     'capture.device.antenna': ['TX/RX','TX/RX'], 'capture.device.gain': [21,21],
@@ -59,7 +60,7 @@ function validDifferent(key, current, rule) {
   return undefined;
 }
 try {
-  for (const type of ['Kraken', 'RspDuo', 'Usrp', 'HackRF']) {
+  for (const type of ['Kraken', 'RspDuo', 'Usrp', 'HackRF', 'NetworkIQ']) {
     const source = receiverConfig(type), plan = effectiveRadarPlan(source).semantic_sha256;
     const filename = path.join(directory, `display-${type}.yml`);
     fs.writeFileSync(filename, yaml.dump(source));
@@ -78,7 +79,7 @@ try {
   }
   // Upgrade-only flags are covered by tracker-publication.test.js retirement tests.
   const covered = new Set();
-  for (const name of ['HackRF', 'Usrp', 'Kraken']) {
+  for (const name of ['HackRF', 'Usrp', 'Kraken', 'NetworkIQ']) {
     const source = receiverConfig(name); const validation = validateConfig(source);
     assert.equal(validation.valid, true, `${name}: ${validation.errors.join('; ')}`);
     const filename = path.join(directory, name); fs.writeFileSync(filename, yaml.dump(source));
@@ -113,7 +114,7 @@ try {
   const edited = new Set();
   // Prefer Kraken first while still validating portable fields across every
   // shipped receiver profile.
-  const sources = [...['Kraken', 'HackRF', 'Usrp'].map(receiverConfig), rspSource];
+  const sources = [...['Kraken', 'HackRF', 'Usrp', 'NetworkIQ'].map(receiverConfig), rspSource];
   for (const [key, rule] of Object.entries(FIELD_RULES)) {
     if (rule.readOnly) continue;
     const source = sources.find(value => get(value, key) !== undefined);

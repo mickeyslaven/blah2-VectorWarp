@@ -43,6 +43,26 @@ const live = {...replay, input: 'live', receiver: 'RspDuo', state: 'live',
   file: '', frequency: 204640000, sampleRate: 2000000,
   receiverStartup: startup};
 assert.equal(status(live).valid, true);
+const network = {receiver: 'NetworkIQ', format: 'gnuradio', timing: 'unverified', receiving: true,
+  samples: 5000000, discontinuities: 0, invalidMessages: 0, queuedAtAppend: 4096, reconnects: 0,
+  bufferedMsAtAppend: 2, measuredRateHz: 1000000, configuredRateHz: 2000000,
+  station: '', knownMissingPairs: '0', discardedPairs: '0', stream: '0', sourceEpoch: '0', sourceEpochTick: '0', reason: ''};
+const networkStatus = change => status({...live, sampleRate: 2000000, receiver: 'NetworkIQ', receiverStartup: network,
+  receiverHealth: {...network, ...change}});
+assert.equal(networkStatus({}).value.receiverHealth.rateMismatch, true);
+assert.equal(networkStatus({measuredRateHz: 1999000}).value.receiverHealth.rateMismatch, false);
+assert.equal(networkStatus({measuredRateHz: 0}).value.receiverHealth.rateMismatch, false);
+assert.equal(networkStatus({timing: 'source-relative'}).valid, false);
+assert.equal(networkStatus({reconnects: -1}).valid, false);
+const warming = networkStatus({receiving: false, warmingUp: true, warmupPairs: '1320000'});
+assert.equal(warming.valid, true);
+assert.equal(warming.value.receiverHealth.warmupPairs, '1320000');
+assert.equal(warming.value.receiverHealth.rateMismatch, true);
+assert.equal(networkStatus({warmingUp: true}).valid, false);
+assert.equal(networkStatus({configuredRateHz: 1000000}).valid, false);
+assert.equal(networkStatus({warmupPairs: '18446744073709551616'}).valid, false);
+assert.equal(networkStatus({knownMissingPairs: '-1'}).valid, false);
+assert.equal(networkStatus({receiving: false, format: 'vwiq', warmingUp: true}).valid, false);
 const automaticStartup = {...startup, requested: {...startup.requested,
   sampleCounterScale: 3, sampleCounterScalePolicy: 'auto'}};
 assert.equal(status({...live, receiverStartup: automaticStartup}).valid, true);

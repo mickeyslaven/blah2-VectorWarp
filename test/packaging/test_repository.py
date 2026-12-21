@@ -712,7 +712,7 @@ class ManifestTests(unittest.TestCase):
                           distro="ubuntu", distro_version="24.04", codename="noble", arch="amd64",
                           filename=self.package.name, size=self.package.stat().st_size,
                           sha256=repository.sha256(self.package), backend="all", gpu="auto",
-                          compiled_receivers=["Usrp", "HackRF", "Kraken"], local_build_receivers=["RspDuo"],
+                          compiled_receivers=["Usrp", "HackRF", "Kraken", "NetworkIQ"], local_build_receivers=["RspDuo"],
                           node_version="24.22.1")
         self.manifest = self.root / "manifest.json"
 
@@ -725,6 +725,20 @@ class ManifestTests(unittest.TestCase):
 
     def test_valid_entry(self):
         self.assertEqual(self.load(), [self.entry])
+
+    def test_republishing_requires_the_selected_release_receiver_profile(self):
+        for version in ("0.1.61", "0.1.62"):
+            package = self.root / self.package.name.replace("1.2.3", version)
+            package.write_bytes(self.package.read_bytes())
+            entry = dict(self.entry, filename=package.name, version=version)
+            document = dict(schema=1, version=version, source_commit="a" * 40, packages=[entry])
+            for network in (False, True):
+                entry["compiled_receivers"] = ["Usrp", "HackRF", "Kraken"] + (["NetworkIQ"] if network else [])
+                if network == (version == "0.1.62"):
+                    self.assertEqual(self.load(document=document), [entry])
+                else:
+                    with self.assertRaisesRegex(ValueError, "all open adapters"):
+                        self.load(document=document)
 
     def test_receiver_specific_or_incomplete_packages_are_rejected(self):
         for changes in ({"backend": "kraken"},
@@ -1002,7 +1016,7 @@ class SignedRepositoryTests(unittest.TestCase):
                       format=format, distro=distro, distro_version=version, arch=arch,
                       filename=file.name, sha256=repository.sha256(file), size=file.stat().st_size,
                       backend="all", gpu="auto", node_version="24.22.1",
-                      compiled_receivers=["Usrp", "HackRF", "Kraken"], local_build_receivers=["RspDuo"])
+                      compiled_receivers=["Usrp", "HackRF", "Kraken", "NetworkIQ"], local_build_receivers=["RspDuo"])
         if codename:
             result["codename"] = codename
         return result

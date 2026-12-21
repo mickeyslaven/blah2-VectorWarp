@@ -115,6 +115,8 @@ def main():
                 'RSPduo module must find the official externally installed macOS runtime'
     report = json.loads(subprocess.check_output([str(binary), '--receiver-status'], text=True, env=env))
     available = {item['receiver']: item for item in report.get('receivers', []) if item.get('compiled') and item.get('moduleLoadable')}
+    if 'NetworkIQ' not in available:
+        raise SystemExit(f'Network IQ adapter missing or unloadable: {report}')
     required = {'Usrp', 'HackRF'} | ({'RspDuo'} if args.include_rspduo else set())
     if not required <= available.keys(): raise SystemExit(f'compiled/loadable SDK adapters required: {available}')
     results = {}

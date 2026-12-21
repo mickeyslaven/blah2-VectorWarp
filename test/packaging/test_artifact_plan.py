@@ -104,7 +104,8 @@ class ArtifactPlanTests(unittest.TestCase):
     def artifact(self, backend="all"):
         for paths in plan.PLAN["required"].values():
             for name in paths: self.put(name)
-        for name in ("usrp", "hackrf"): self.put(f"bin/blah2-receiver-{name}.so")
+        self.put("bin/blah2-iq-send")
+        for name in ("usrp", "hackrf", "networkiq"): self.put(f"bin/blah2-receiver-{name}.so")
         for name in plan.PLAN["notices"]: self.put("licenses/" + name + ".txt")
         for name in ("receiver-source/rspduo/kit.json", "systemd/vectorwarp-sdrplay-build.service.in",
                      "libexec/vectorwarp-build-sdrplay.py"): self.put(name)
@@ -142,8 +143,8 @@ class ArtifactPlanTests(unittest.TestCase):
                 with self.subTest(backend=backend, level=level):
                     value = plan.validate(self.root, level, backend, backend == "open-test")
                     self.assertEqual(value["backend"], backend)
-        self.assertEqual(plan.profile("all"), (["Usrp", "HackRF", "Kraken"], ["RspDuo"]))
-        self.assertEqual(plan.profile("all", True), (["RspDuo", "Usrp", "HackRF", "Kraken"], []))
+        self.assertEqual(plan.profile("all"), (["Usrp", "HackRF", "Kraken", "NetworkIQ"], ["RspDuo"]))
+        self.assertEqual(plan.profile("all", True), (["RspDuo", "Usrp", "HackRF", "Kraken", "NetworkIQ"], []))
 
     def test_manifest_hostility_fails_before_install(self):
         manifest = self.artifact()
@@ -182,13 +183,26 @@ class ArtifactPlanTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "incomplete"):
             plan.validate(self.root, "package")
 
+    def test_network_iq_artifact_and_legacy_upgrade(self):
+        manifest = self.artifact()
+        original = manifest.read_text()
+        for name in ("bin/blah2-receiver-networkiq.so", "bin/blah2-iq-send"):
+            path = self.root / name
+            path.unlink()
+            for level in ("package", "install"):
+                with self.assertRaises(ValueError): plan.validate(self.root, level)
+            self.put(name)
+        manifest.write_text(original.replace(",NetworkIQ", ""))
+        self.assertEqual(plan.validate(self.root, "install")["compiled_receivers"], "Usrp,HackRF,Kraken")
+        with self.assertRaises(ValueError): plan.validate(self.root, "package")
+
     def test_install_only_keeps_existing_pre_manifest_compatibility(self):
         self.artifact()
         for backend in ("all", "kraken"):
             with self.subTest(backend=backend):
                 self.put(".vectorwarp-build", f"build_id=old\nbackend={backend}\n".encode())
                 value = plan.validate(self.root, "install")
-                self.assertEqual(value["compiled_receivers"], ",".join(plan.profile(backend)[0]))
+                self.assertEqual(value["compiled_receivers"], "Usrp,HackRF,Kraken" if backend == "all" else "Kraken")
                 self.assertEqual(value["test_only"], "false")
                 with self.assertRaises(ValueError): plan.validate(self.root, "package")
         self.put(".vectorwarp-build", b"build_id=old\nbackend=usrp\n")

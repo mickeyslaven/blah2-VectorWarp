@@ -3,7 +3,7 @@
 const net = require('net');
 const {normalizeAdcHeadroom} = require('./kraken-adc-headroom');
 
-const RECEIVER_TYPES = Object.freeze(['Kraken', 'Cr8', 'RspDuo', 'Usrp', 'HackRF']);
+const RECEIVER_TYPES = Object.freeze(['Kraken', 'Cr8', 'RspDuo', 'Usrp', 'HackRF', 'NetworkIQ']);
 const MAX_FRAME_BYTES = 65536;
 const DEFAULT_STATUS_TIMEOUT_MS = 2200;
 const DEFAULT_READBACK_TIMEOUT_MS = 15000;
@@ -629,6 +629,12 @@ function receiverAcceptanceBoundary(config) {
     acknowledgement: 'SDK return codes are checked; failures appear in radar status',
     positiveAppliedAcknowledgement: false,
     readbackBoundary: 'Both tuner parameter records are set explicitly; post-init independent tuner-value readback is unavailable.',
+    hardwareReadback: false, physicalReceiverVerified: false};
+  if (receiverType === 'NetworkIQ') return {receiverType, mode: 'live',
+    configurationAuthority: 'External acquisition source',
+    writePath: 'Local IQ endpoint only',
+    acknowledgement: 'Match sample rate, tuning and relative channel delay at the source.',
+    positiveAppliedAcknowledgement: false, readbackBoundary: 'Raw streams cannot verify RF timing or hardware settings.',
     hardwareReadback: false, physicalReceiverVerified: false};
   if (receiverType === 'Usrp') return {receiverType, mode: 'live',
     configurationAuthority: 'VectorWarp startup configuration',

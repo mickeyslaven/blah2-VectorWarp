@@ -13,6 +13,7 @@ gcc-c++
 git
 glslang-devel
 hackrf-devel
+zeromq-devel
 libusb1-devel
 ninja-build
 openssl-devel

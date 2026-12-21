@@ -11,6 +11,10 @@ foreach(interface src/capture/ReceiverModule.h src/capture/Source.h
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PROJECT_ROOT}/${interface}")
 endforeach()
 string(SHA256 BLAH2_RECEIVER_COHORT "${BLAH2_RECEIVER_ABI_INPUT}")
+set(BLAH2_NETWORKIQ_SOURCES "")
+if(BLAH2_ENABLE_NETWORKIQ)
+  set(BLAH2_NETWORKIQ_SOURCES src/capture/NetworkIQ.cpp src/capture/NetworkFrame.h)
+endif()
 set(BLAH2_RECEIVER_CODE_INPUT "")
 foreach(source src/capture/Source.cpp src/capture/Source.h src/capture/Recording.cpp
     src/capture/Capture.cpp src/capture/Capture.h
@@ -22,6 +26,7 @@ foreach(source src/capture/Source.cpp src/capture/Source.h src/capture/Recording
     src/capture/IqClip.h src/capture/Sha256.h
     src/capture/kraken/Kraken.cpp src/capture/rspduo/RspDuo.cpp
     src/capture/usrp/Usrp.cpp src/capture/hackrf/HackRf.cpp
+    ${BLAH2_NETWORKIQ_SOURCES}
     src/capture/cr8/Cr8Api.h src/capture/cr8/Cr8.h
     src/capture/cr8/Cr8.cpp src/capture/cr8/Cr8NativeDriver.cpp)
   file(SHA256 "${PROJECT_ROOT}/${source}" source_hash)
@@ -80,6 +85,12 @@ function(blah2_add_receiver target name definition source)
     set_target_properties(${target} PROPERTIES SUFFIX ".dylib")
   endif()
 endfunction()
+if(BLAH2_ENABLE_NETWORKIQ)
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(NETWORKIQ_ZMQ REQUIRED IMPORTED_TARGET libzmq>=4.3)
+  blah2_add_receiver(blah2ReceiverNetworkIQ networkiq BLAH2_MODULE_NETWORKIQ
+    ${PROJECT_ROOT}/src/capture/NetworkIQ.cpp PkgConfig::NETWORKIQ_ZMQ)
+endif()
 if(BLAH2_ENABLE_USRP)
   blah2_add_receiver(blah2ReceiverUsrp usrp BLAH2_MODULE_USRP
     ${PROJECT_ROOT}/src/capture/usrp/Usrp.cpp ${UHD_LIBRARIES})

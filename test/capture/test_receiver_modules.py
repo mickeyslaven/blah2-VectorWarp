@@ -80,7 +80,8 @@ def main():
         status = json.loads(text)
         assert status["schema"] == 1 and status["hardwareProbed"] is False
         receivers = {item["receiver"]: item for item in status["receivers"]}
-        assert set(receivers) == {"Kraken", "Usrp", "HackRF", "RspDuo", "Cr8"}
+        assert set(receivers) == {"Kraken", "Usrp", "HackRF", "RspDuo", "Cr8", "NetworkIQ"}
+        assert receivers["NetworkIQ"]["compiled"] and not receivers["NetworkIQ"]["moduleLoadable"]
         assert receivers["Kraken"] == dict(receiver="Kraken", compiled=True, builtIn=True,
                                           moduleLoadable=True, localBuildable=False, error="")
         assert receivers["Usrp"]["moduleLoadable"] and receivers["HackRF"]["moduleLoadable"]
@@ -92,7 +93,7 @@ def main():
         # This fixture contains only compiled sibling modules; no local source
         # kit is staged. Keep every receiver's false capability explicit.
         assert all(receivers[name]["localBuildable"] is False
-                   for name in ("Kraken", "Usrp", "HackRF", "RspDuo", "Cr8"))
+                   for name in receivers)
         assert all(len(item["error"]) <= 240 and all(32 <= ord(c) <= 126 for c in item["error"])
                    for item in status["receivers"])
         assert all(event.endswith((":loaded", ":unloaded")) for event in events), events
