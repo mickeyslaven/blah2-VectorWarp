@@ -34,12 +34,18 @@ inline GatherRange gatherRange(const LaneDispatch& lane, uint32_t firstBlock,
 
 // Prepared once per lane and batch. Z selects the channel, so a sample
 // needs only one quotient to skip the discarded prefix of each FFT block.
+// Logical input slot -> physical RF channel, one nibble per slot. A
+// single mapping is used by both inverse FFT output implementations.
+static_assert(maxChannels <= 8);
+constexpr uint32_t identityChannelOrder = 0x76543210u;
+
 struct GatherPush
 {
   uint32_t samples, sourceBase, sourceStride, first, step, hop, discarded;
   uint32_t destinationBase, destinationStride, ringCapacity, circularPrevious;
+  uint32_t channelOrder = identityChannelOrder;
 };
-static_assert(sizeof(GatherPush) == 44, "Internal gather push layout changed");
+static_assert(sizeof(GatherPush) == 48, "Internal gather push layout changed");
 
 inline GatherPush prepareGather(const LaneDispatch& lane, uint32_t laneIndex,
   uint32_t channels, uint32_t fft, uint32_t overlap, uint32_t blocks,
@@ -82,7 +88,7 @@ inline std::string gatherShaderSource(bool narrow = false)
     R"glsl(layout(binding=1) writeonly buffer Output{vec2 outputData[];};
 layout(push_constant) uniform P{
  uint samples,sourceBase,sourceStride,first,step,hop,discarded;
- uint destinationBase,destinationStride,ringCapacity,circularPrevious;
+ uint destinationBase,destinationStride,ringCapacity,circularPrevious,channelOrder;
 }p;
 void main(){
  uint i=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*128u;
@@ -90,7 +96,8 @@ void main(){
  uint channel=gl_GlobalInvocationID.z;
  uint pos=p.first+i*p.step;
  uint block=pos/p.hop;
- uint source=p.sourceBase+channel*p.sourceStride+pos+block*p.discarded;
+ uint physical=(p.channelOrder>>(4u*channel))&15u;
+ uint source=p.sourceBase+physical*p.sourceStride+pos+block*p.discarded;
  if(p.circularPrevious!=0u)source=(pos==block*p.hop)?source+p.hop-1u:source-1u;
  uint dst=p.destinationBase+i;
  if(p.ringCapacity!=0u && dst>=p.ringCapacity)dst-=p.ringCapacity;

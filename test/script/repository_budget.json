@@ -32385,6 +32385,182 @@
           4234
         ]
       }
+    },
+    {
+      "owner": "VectorWarp shared-source GPU ingress and canonical radar bank",
+      "purpose": "Bind automatic reference and surveillance channels before the first raw submission. Keep prepared lanes and map physical samples into their input slots before sliding ECA.",
+      "rejected_reuse": "Rebuilding the four prepared lanes outlasted the live queue. Draining the queue discarded real samples and retired the first CPI. A post-filter swap would filter the wrong reference.",
+      "cleanup_plan": "Keep the permutation in the existing gather stage. Consolidate the host and worker validation when the shared-source protocol next changes.",
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          2524161,
+          2525853
+        ],
+        "context_characters:native-ambiguity": [
+          955999,
+          959448
+        ],
+        "context_characters:native-ambiguity/contracts": [
+          1355217,
+          1356392
+        ],
+        "context_characters:native-analysis/contracts": [
+          171398,
+          171619
+        ],
+        "context_characters:native-integration/contracts": [
+          252735,
+          252825
+        ],
+        "context_characters:native-pipeline": [
+          440548,
+          444504
+        ],
+        "context_characters:native-pipeline/contracts": [
+          1180774,
+          1181113
+        ],
+        "context_characters:native-runtime/contracts": [
+          385710,
+          386049
+        ],
+        "context_characters:operational-tools/contracts": [
+          1231716,
+          1231875
+        ],
+        "context_characters:production": [
+          12747296,
+          12752459
+        ],
+        "context_characters:qualified-private-gpu": [
+          1532264,
+          1533441
+        ],
+        "context_characters:qualified-private-gpu/contracts": [
+          410743,
+          411084
+        ],
+        "context_dynamic:native-ambiguity": [
+          495,
+          498
+        ],
+        "context_lines:build-integration/contracts": [
+          51205,
+          51237
+        ],
+        "context_lines:native-ambiguity": [
+          18455,
+          18521
+        ],
+        "context_lines:native-ambiguity/contracts": [
+          24583,
+          24606
+        ],
+        "context_lines:native-analysis/contracts": [
+          3766,
+          3769
+        ],
+        "context_lines:native-integration/contracts": [
+          5259,
+          5260
+        ],
+        "context_lines:native-pipeline": [
+          8371,
+          8442
+        ],
+        "context_lines:native-pipeline/contracts": [
+          24456,
+          24463
+        ],
+        "context_lines:native-runtime/contracts": [
+          8341,
+          8348
+        ],
+        "context_lines:operational-tools/contracts": [
+          22399,
+          22405
+        ],
+        "context_lines:production": [
+          243358,
+          243456
+        ],
+        "context_lines:qualified-private-gpu": [
+          30688,
+          30711
+        ],
+        "context_lines:qualified-private-gpu/contracts": [
+          8533,
+          8540
+        ],
+        "context_tokens:build-integration/contracts": [
+          615780,
+          616382
+        ],
+        "context_tokens:native-ambiguity": [
+          257791,
+          258775
+        ],
+        "context_tokens:native-ambiguity/contracts": [
+          336156,
+          336456
+        ],
+        "context_tokens:native-analysis/contracts": [
+          40734,
+          40778
+        ],
+        "context_tokens:native-integration/contracts": [
+          62230,
+          62248
+        ],
+        "context_tokens:native-pipeline": [
+          88653,
+          89517
+        ],
+        "context_tokens:native-pipeline/contracts": [
+          291603,
+          291672
+        ],
+        "context_tokens:native-runtime/contracts": [
+          96203,
+          96272
+        ],
+        "context_tokens:operational-tools/contracts": [
+          293867,
+          293937
+        ],
+        "context_tokens:production": [
+          3196100,
+          3197692
+        ],
+        "context_tokens:qualified-private-gpu": [
+          426151,
+          426451
+        ],
+        "context_tokens:qualified-private-gpu/contracts": [
+          110900,
+          110969
+        ],
+        "lines:core": [
+          30688,
+          30711
+        ],
+        "lines:src": [
+          106701,
+          106781
+        ],
+        "oversized_bytes:src/process/pipeline/CanonicalRadar.cpp": [
+          331521,
+          335387
+        ],
+        "oversized_lines:core/GpuWidebandStage.private.h": [
+          1901,
+          1917
+        ],
+        "oversized_lines:src/process/pipeline/CanonicalRadar.cpp": [
+          6182,
+          6252
+        ]
+      }
     }
   ]
 }

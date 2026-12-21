@@ -6606,6 +6606,50 @@ std::shared_ptr<SharedSignalStorage> borrowSignal(
 }
 }
 
+TEST_CASE("automatic role binding processes the first CPI with its physical frontend plan")
+{
+  using namespace blah2;
+  constexpr uint32_t rate = 20000, captureRate = 2 * rate;
+  iq::SignalDefinition configured{"only", 100000000, 10000, rate, 16};
+  configured.automaticInputRoles = true;
+  configured.frontendPlan = std::make_shared<const iq::FrontendPlan>(
+    configured.frequencyHz, captureRate, 2, configured, true,
+    std::vector<uint32_t>{0}, std::vector<uint32_t>{1});
+  auto selected = configured;
+  selected.hasInputRoles = true;
+  selected.referenceChannel = 1;
+  selected.surveillanceChannels = {0};
+  selected.frontendPlan = std::make_shared<const iq::FrontendPlan>(
+    selected.frequencyHz, captureRate, 2, selected, true,
+    std::vector<uint32_t>{1}, std::vector<uint32_t>{0});
+  const auto config = smallLaneConfig();
+  pipeline::RadarBank rebound(captureRate, 2, {configured}, config);
+  pipeline::RadarBank pinned(captureRate, 2, {selected}, config);
+  rebound.prepareStartup();
+  pinned.prepareStartup();
+  auto retuned = selected;
+  retuned.frontendPlan = std::make_shared<const iq::FrontendPlan>(
+    selected.frequencyHz + 1000, captureRate, 2, selected, true,
+    std::vector<uint32_t>{1}, std::vector<uint32_t>{0});
+  REQUIRE_THROWS_AS(rebound.tryBindAutomaticInputRoles({retuned}), std::invalid_argument);
+  auto changedMode = selected;
+  changedMode.atscReferenceMode = "remod";
+  REQUIRE_THROWS_AS(rebound.tryBindAutomaticInputRoles({changedMode}), std::invalid_argument);
+  REQUIRE(rebound.tryBindAutomaticInputRoles({selected}));
+  auto input = signal(selected.id, selected.frequencyHz, rate, 2, 2, 2000, 8, 30, 4);
+  input.frontendPlan = selected.frontendPlan;
+  input.samples.groupDelayInputSamples = 16;
+  const auto actual = rebound.process({input});
+  const auto expected = pinned.process({input});
+  REQUIRE(actual.size() == 1);
+  REQUIRE(expected.size() == 1);
+  REQUIRE(actual.front().resolvedFrontendPlan == selected.frontendPlan->identity());
+  REQUIRE(actual.front().referenceChannelIds == std::vector<uint32_t>{1});
+  REQUIRE(actual.front().channelIds == std::vector<uint32_t>{0});
+  compareLaneMaps(actual.front(), expected.front());
+  REQUIRE_THROWS_AS(rebound.tryBindAutomaticInputRoles({selected}), std::logic_error);
+}
+
 TEST_CASE("canonical shared signal views reject ambiguous invalid or unpaired storage")
 {
   using namespace blah2;

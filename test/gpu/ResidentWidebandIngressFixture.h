@@ -16,6 +16,11 @@ struct WidebandIngressQualification {
    r.coherent.sourceSamplesPerCpi=window*4;r.coherent.captureSampleRateHz=front.inputRateHz;
   }
   ResidentWidebandIngress stream(context,front,radar);
+  bool invalidOrder=false;
+  try{stream.bindLaneInputOrder(1,{1,1});}
+  catch(const std::invalid_argument&){invalidOrder=true;}
+  if(!invalidOrder)throw std::runtime_error("Wideband lane accepted a duplicate channel");
+  stream.bindLaneInputOrder(1,{1,0});
   std::array<std::unique_ptr<Buffer>,2> destination;
   for(auto& d:destination)d=std::make_unique<Buffer>(*context,2*window*16,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
   Buffer readback(*context,2*window*16,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
@@ -45,7 +50,7 @@ struct WidebandIngressQualification {
       const uint64_t t=stamp.firstSample+stream.decimationOffset(i,stamp.firstSample)+4*j;std::complex<double> expected{};
       const auto& def=front.lanes[i];
       for(uint32_t age=0;age<def.taps.size();++age)if(t>=start+age){
-       expected+=def.taps[age]*std::complex<double>(signal(ch,t-age))*
+       expected+=def.taps[age]*std::complex<double>(signal(i==1?1-ch:ch,t-age))*
           channelizer::mixerTurn(t-age,def.centerOffsetHz,front.inputRateHz);
       }
       expect(std::abs(measured[ch*window+j]-expected)<2e-5,"Wideband device CPI differs from absolute-phase FIR oracle");
@@ -64,6 +69,10 @@ struct WidebandIngressQualification {
     }
    }
    expect(wrapped,"Wideband fixture did not exercise wrapped CPI window");
+   bool lateBinding=false;
+   try{stream.bindLaneInputOrder(1,{0,1});}
+   catch(const std::invalid_argument&){lateBinding=true;}
+   expect(lateBinding,"Wideband lane allowed a role change after capture");
    const auto oldBlocks=stream.rawBlockCount();bool rejected=false;
    std::complex<float> zero{};try{stream.pushRaw({{&zero,&zero},1},first+1,0);}
     catch(const std::invalid_argument&){rejected=true;}

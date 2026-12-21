@@ -269,9 +269,9 @@ struct FfInputPush{
 static_assert(sizeof(FfInputPush)==52,"Shared forward input push layout changed");
 struct FfOutputPush{
  FfSharedPush fft;
- uint32_t inputBase,trim,hop,samples,destinationBase,destinationStride,ringCapacity;
+ uint32_t inputBase,trim,hop,samples,destinationBase,destinationStride,ringCapacity,channelOrder;
 };
-static_assert(sizeof(FfOutputPush)==60,"Shared inverse output push layout changed");
+static_assert(sizeof(FfOutputPush)==64,"Shared inverse output push layout changed");
 // Each outer FFT pass handles the corresponding layout conversion. Interior
 // four-step passes use contiguous vec4 buffers and a flat batch dimension.
 enum class FfIo { raw, intermediate, output };
@@ -307,10 +307,11 @@ layout(binding=0) readonly buffer Src{vec4 src[];};
 layout(binding=1) writeonly buffer Dst{vec2 dst[];};
 layout(push_constant) uniform P{
  uint batches,R,C,log2R,log2C,fftHalf,twStride;int dir;
- uint inputBase,trim,hop,samples,destinationBase,destinationStride,ringCapacity;
+ uint inputBase,trim,hop,samples,destinationBase,destinationStride,ringCapacity,channelOrder;
 }p;
 vec4 loadBin(uint block,uint bin,uint n){
- return src[p.inputBase+(gl_WorkGroupID.z*p.batches+block)*n+bin];
+ uint physical=(p.channelOrder>>(4u*gl_WorkGroupID.z))&15u;
+ return src[p.inputBase+(physical*p.batches+block)*n+bin];
 }
 void storeBin(uint block,uint bin,uint n,vec4 v){
  // Invert the folded gather. All shared inverse lengths are powers of two.
@@ -754,7 +755,7 @@ class VulkanWideband final:public wideband_gpu::Backend,
  std::vector<BatchPlan> tailPlans_;
  uint32_t lastCustomTail_=0;
  std::unique_ptr<Kernel> pack_,product_,productZeroRem_,productNonZeroRem_,gather_,ffFwdAB_,ffFwdBA_,ffWorkAB_,ffWorkBA_;
- std::vector<uint32_t> ringCapacities_,spectrumIndices_;
+ std::vector<uint32_t> ringCapacities_,ringChannelOrders_,spectrumIndices_;
  struct CommandResources {
   Context& context;
   VkCommandBuffer command=VK_NULL_HANDLE;
@@ -1031,15 +1032,16 @@ class VulkanWideband final:public wideband_gpu::Backend,
    const auto& desc=d.lanes[lane];
    const uint32_t cap=ringCapacities_.empty()?0:ringCapacities_[lane];
    const uint32_t head=cap?uint32_t(((first+desc.firstRemainder)/desc.decimation)%cap):0;
-   const auto push=wideband_gpu::prepareGather(desc,lane,channels,fft_,overlap_,effBlocks,
+   auto push=wideband_gpu::prepareGather(desc,lane,channels,fft_,overlap_,effBlocks,
      firstBlock,activeBlocks,decimated_,cap,head);
    if(push.samples){
+    if(cap)push.channelOrder=ringChannelOrders_[lane];
     const uint32_t slot=cap?lane:0;
     if(outputGroups){
      const uint32_t offset=lane*channels*push.sourceStride;
      const uint32_t trim=push.circularPrevious?inverse_-1:push.sourceBase-offset;
      const FfOutputPush out{finalFft,offset,trim,push.hop,push.samples,
-       push.destinationBase,push.destinationStride,cap};
+       push.destinationBase,push.destinationStride,cap,push.channelOrder};
      dispatchWgs(cmd,*gather_,out,outputGroups,channels,slot);
     }else{
      gather_->appendWide(cmd,push,push.samples,channels,slot);
@@ -1526,6 +1528,7 @@ public:
   }
   if(useDirectRings){
    ringCapacities_.reserve(directRings.size());
+   ringChannelOrders_.assign(directRings.size(),wideband_gpu::identityChannelOrder);
    for(const auto& target:directRings){
     if(!target.first||!target.second)throw std::invalid_argument("Wideband direct ring target invalid");
     target.first->requireDeviceLocal("wideband direct lane ring");
@@ -1592,6 +1595,19 @@ public:
   return *output_;
  }
  const wideband_gpu::Config& config()const{return plan_.config();}
+ void bindRingChannels(size_t lane,const std::vector<uint32_t>& physical){
+  if(physical.size()!=config().channels)
+   throw std::invalid_argument("Wideband ring channel count differs");
+  uint32_t seen=0,order=0;
+  for(uint32_t slot=0;slot<physical.size();++slot){
+   const auto ch=physical[slot];
+   if(ch>=physical.size()||(seen&(1u<<ch)))
+    throw std::invalid_argument("Wideband lane input order is not a permutation");
+   seen|=1u<<ch;
+   order|=ch<<(4u*slot);
+  }
+  ringChannelOrders_.at(lane)=order;
+ }
  Context& context()const{return context_;}
  void setProgressHook(wideband_gpu::ProgressHook hook,void* context)noexcept override{
   progressHook_=hook;progressContext_=context;

@@ -237,6 +237,9 @@ struct WidebandIngressQualification {
 
     ResidentWidebandIngress streamNoEca(context, front, radarNoEca);
     ResidentWidebandIngress streamEca(context, front, radarEca);
+    // The same physical signal reaches the prepared reference slot even
+    // when capture delivers both channels in the opposite order.
+    streamEca.bindLaneInputOrder(0, {1, 0});
     require(streamEca.lanes_[0].slidingEca != nullptr, "ResidentWidebandIngress did not instantiate GpuSlidingEca");
     require(streamEca.lanes_[0].capacity > streamNoEca.lanes_[0].capacity,
       "ResidentWidebandIngress did not expand ring capacity for Sliding ECA lookahead");
@@ -306,6 +309,7 @@ struct WidebandIngressQualification {
       const uint64_t first = uint64_t(c) * rawPerCpi;
       wideband_gpu::Backend::InputView in{{rawBlocks0[c].data(), rawBlocks1[c].data()}, rawPerCpi};
       streamNoEca.pushRaw(in, first, 0);
+      std::swap(in.channels[0], in.channels[1]);
       streamEca.pushRaw(in, first, 0);
       if (c >= 1) promoteAndCapture(c - 1);
     }

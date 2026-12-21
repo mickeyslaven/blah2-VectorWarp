@@ -23,7 +23,9 @@ struct ReferenceState {
 };
 struct ReferenceAnchorProof {
  bool computed=false;
- uint32_t physicalChannel=UINT32_MAX;
+ // The wire always describes a prepared input slot. The host resolves
+ // that slot through the acknowledged lane binding before publication.
+ uint32_t inputSlot=UINT32_MAX;
  std::optional<std::complex<double>> pilot,gauge;
 };
 struct ReferenceWhiteningProof {
@@ -108,7 +110,7 @@ inline ReferenceAnchorProof referenceAnchorProof(ConstBytes b,uint64_t frame,uin
  const auto flags=r.u32(i+28);
  wire::require(r.u32(i)==0x504c5431 && r.u32(i+4)==64 && r.u64(i+8)==frame && r.u64(i+16)==consumed &&
    !(flags&~3u),"Resident source anchor frame or shape differs");
- out.computed=true; out.physicalChannel=r.u32(i+24);
+ out.computed=true; out.inputSlot=r.u32(i+24);
  const auto read=[&](size_t at){return std::complex<double>(r.f64(at),r.f64(at+8));};
  if(flags&1u) {
    const auto z=read(i+32); const double energy=std::norm(z);

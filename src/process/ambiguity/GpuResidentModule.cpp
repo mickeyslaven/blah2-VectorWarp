@@ -152,12 +152,14 @@ struct SharedInputSession {
  const wideband_gpu::Config acquisition;
  std::vector<std::optional<resident::Config>> lanes;
  std::vector<bool> detached;
+ std::vector<std::vector<uint32_t>> inputOrder;
  std::unique_ptr<ResidentWidebandIngress> ingress;
  std::shared_ptr<SharedLanePool> sharedPool;
  std::shared_ptr<SharedCoherentScratch> sharedCoherent;
  AllocationExit released{};
  SharedInputSession(std::shared_ptr<Context> c,wideband_gpu::Config f)
   :context(std::move(c)),acquisition(std::move(f)),lanes(acquisition.lanes.size()),detached(lanes.size()),
+   inputOrder(lanes.size()),
    sharedPool(std::make_shared<SharedLanePool>()),sharedCoherent(std::make_shared<SharedCoherentScratch>()){
   sharedPool->minTransientScratchBytes=wideband_stage::VulkanWideband::rawStorageBytes(acquisition,*context);
   context->releaseEvidence=&released;
@@ -173,6 +175,8 @@ struct SharedInputSession {
    }
    auto sharedRaw=sharedPool->minTransientScratchBytes?sharedPool->getTransientScratch(*context,sharedPool->minTransientScratchBytes):std::shared_ptr<Buffer>{};
    ingress=std::make_unique<ResidentWidebandIngress>(context,acquisition,radar,std::move(sharedRaw));
+   for(size_t i=0;i<inputOrder.size();++i)
+    if(!inputOrder[i].empty())ingress->bindLaneInputOrder(i,inputOrder[i]);
   }
   return *ingress;
  }
@@ -887,7 +891,8 @@ public:
   }
  }
 };
-class SharedSourceModule final:public resident::SharedSourceBackend {
+class SharedSourceModule final:public resident::SharedSourceBackend,
+ public resident::SharedSourceRoleBinding {
  std::shared_ptr<SharedInputSession> source_;
 public:
  static void deductSharedMapping(VkDevice device,uint64_t bytes,const char* role){
@@ -910,6 +915,20 @@ public:
   deductSharedMapping(source_->context->device,map.size,"lane shared mapping");
   auto lane=std::make_unique<ResidentModule>(source_->context->instance,source_->context->candidate,config,map,source_);
   source_->lanes[index]=config;return lane;
+ }
+ void bindLaneInputOrder(size_t index,const std::vector<uint32_t>& physical)override{
+  if(!source_->context||index>=source_->lanes.size()||!source_->lanes[index]||
+     source_->detached[index]||!source_->inputOrder[index].empty()||
+     physical.size()!=source_->acquisition.channels)
+   throw std::invalid_argument("Shared resident input order cannot be changed");
+  uint32_t seen=0;
+  for(const auto ch:physical){
+   if(ch>=physical.size()||(seen&(1u<<ch)))
+    throw std::invalid_argument("Shared resident input order is not a channel permutation");
+   seen|=1u<<ch;
+  }
+  if(source_->ingress)source_->ingress->bindLaneInputOrder(index,physical);
+  source_->inputOrder[index]=physical;
  }
  void pushRaw(const wideband_gpu::Backend::InputView& samples,uint64_t first,uint64_t epoch)override{
   source_->initialize().pushRaw(samples,first,epoch);

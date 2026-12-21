@@ -572,10 +572,15 @@ void failure(const std::string&exe,const char*mode){
 }
 }
 namespace {
-class SharedDouble final:public SharedSourceBackend {
- std::string mode;uint32_t joined=0;bool active=false;
+class SharedDouble final:public SharedSourceBackend,public SharedSourceRoleBinding {
+ std::string mode;uint32_t joined=0;bool active=false,bound=false;
 public:
  explicit SharedDouble(std::string device):mode(std::move(device)){}
+ void bindLaneInputOrder(size_t lane,const std::vector<uint32_t>& physical)override{
+  check(!active&&joined==2&&lane==1&&physical==std::vector<uint32_t>{1,0},
+   "Shared role binding differs from selected physical channels");
+  bound=true;
+ }
  std::unique_ptr<Backend> createLane(size_t lane,const Config& c,const Mapping& m)override{
   check(lane==joined++&&c.coherent.deviceSource&&!(c.presence&bit(Section::canonical)),"Group materialized canonical lane IQ");
   return std::make_unique<Double>(c,m);
@@ -583,6 +588,7 @@ public:
  void pushRaw(const blah2::wideband_gpu::Backend::InputView& input,uint64_t,uint64_t epoch)override{
   if(mode=="disconnect")_exit(7);
   if(mode=="timeout")std::this_thread::sleep_for(std::chrono::seconds(4));
+  check(mode!="bound-test-double"||bound,"First raw input arrived without selected roles");
   check(joined==2&&epoch!=UINT64_MAX&&input.samples==128&&input.channels.size()==2,"Raw capture witness metadata differs");
   for(unsigned ch=0;ch<2;++ch)for(size_t i=0;i<input.samples;++i)
    check(input.channels[ch][i]==std::complex<float>(float(ch+1),float(i)),"Raw capture shared input differs");
@@ -610,10 +616,14 @@ void sharedRawLeaseChecks(const std::string& exe){
  blah2::wideband_gpu::Backend::InputView raw{{a.data(),b.data()},128};
  auto c0=groupedConfig(capture,0),c1=groupedConfig(capture,1);
 
- auto src=createSharedSource(capture,"cpu-test-double",o);
+ auto src=createSharedSource(capture,"bound-test-double",o);
  // Reject reservation before all lanes are attached.
  reject([&]{(void)src->acquireRawSlot(128,2);},"Raw slot acquired before lane attachment");
  auto l=src->createLane(c0,o);auto r=src->createLane(c1,o);
+ reject([&]{src->bindLaneInputOrder(1,{0,0});},"Duplicate physical role accepted");
+ src->reset();
+ src->bindLaneInputOrder(1,{1,0});
+ reject([&]{src->bindLaneInputOrder(1,{1,0});},"Duplicate binding accepted");
 
  // Reject invalid dimensions cleanly.
  reject([&]{(void)src->acquireRawSlot(0,2);},"Zero-sample raw slot accepted");
@@ -629,6 +639,7 @@ void sharedRawLeaseChecks(const std::string& exe){
   auto* p0=sub.channel(0);auto* p1=sub.channel(1);
   check(p0&&p1&&p1-p0==64,"Sub-max raw slot planes are not disjoint with exact stride");
   reject([&]{(void)sub.channel(2);},"Out-of-range raw slot channel accepted");
+  reject([&]{src->bindLaneInputOrder(0,{1,0});},"Role binding accepted with an active raw lease");
   // Double reservation rejected without invalidating active lease.
   reject([&]{(void)src->acquireRawSlot(64,2);},"Double raw slot reservation accepted");
   // pushRaw rejected while active lease is outstanding.
@@ -652,6 +663,7 @@ void sharedRawLeaseChecks(const std::string& exe){
  auto refSrc=createSharedSource(capture,"cpu-test-double",o);
  auto rl=refSrc->createLane(c0,o);auto rr=refSrc->createLane(c1,o);
  const auto refD0=refSrc->pushRaw(raw,1,0);
+ reject([&]{refSrc->bindLaneInputOrder(1,{1,0});},"Role binding after first input accepted");
  const auto refD1=refSrc->pushRaw(raw,129,0);
  {
   auto lease0=src->acquireRawSlot(128,2);
@@ -732,6 +744,7 @@ void sharedRawLeaseChecks(const std::string& exe){
   writer.join();
   activeLease.release();
   l->resetInput();r->resetInput();src->reset();
+  reject([&]{src->bindLaneInputOrder(0,{1,0});},"Reset reopened startup binding after input");
   auto fresh=src->acquireRawSlot(128,2);
   std::copy_n(a.data(),128,fresh.channel(0));
   std::copy_n(b.data(),128,fresh.channel(1));
