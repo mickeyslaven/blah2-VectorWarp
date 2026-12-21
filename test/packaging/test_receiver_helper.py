@@ -1,4 +1,5 @@
 """Offline broker failure injection: never call systemctl, packages or hardware."""
+import ast
 import importlib.util
 import ctypes
 import hashlib
@@ -253,6 +254,39 @@ class BrokerTest(unittest.TestCase):
         self.inspector.release.set()
         worker.join(2)
         self.assertEqual(len(self.inspector.calls), 1)
+
+
+class ManifestTest(unittest.TestCase):
+    def test_upgrade_and_manual_stop_recognize_the_shipped_broker(self):
+        preinst = (ROOT / 'packaging/deb/preinst').read_text()
+        trusted = ast.literal_eval(preinst.split('TRUSTED = ', 1)[1].split('\n}', 1)[0] + '\n}')
+        hashes = trusted['/opt/vectorwarp/libexec/vectorwarp-receiver-helper']
+        self.assertIn(hashlib.sha256(pathlib.Path(helper.__file__).read_bytes()).hexdigest(), hashes)
+        self.assertIn('49ee5b3ddc7ee088fe8fc0c0a49cd2106a6ff20a44cece6c81bb1c65bea5a418', hashes)
+
+    def test_network_iq_is_compiled_but_has_no_local_or_privileged_actions(self):
+        plan = json.loads((ROOT / 'packaging/artifact-plan.json').read_text())
+        profile = plan['profiles']['all']
+        compiled = ','.join(profile['compiled'])
+        local = ','.join(profile['local'])
+        manifest = f'compiled_receivers={compiled}\nlocal_build_receivers={local}\n'
+        policy = {'schemaVersion': 1, 'apiUser': 'vectorwarp-api', 'configPath': '/fixture/config',
+                  'artifactManifest': '/fixture/manifest', 'actions': []}
+        with mock.patch.object(helper, 'trusted_path'), mock.patch.object(helper, 'bounded_read') as read:
+            read.side_effect = lambda path: (manifest if path == '/fixture/manifest' else json.dumps(policy)).encode()
+            self.assertIn('NetworkIQ', helper.parse_manifest('/fixture/manifest'))
+            self.assertEqual(helper.load_policy('/fixture/policy'), policy)
+            policy['actions'].append({'id': 'network-iq', 'receiverType': 'NetworkIQ', 'kind': 'install-packages',
+                                      'review': 'fixture', 'artifactSha256': 'a' * 64})
+            with self.assertRaises(helper.Refused) as caught:
+                helper.load_policy('/fixture/policy')
+            self.assertEqual(caught.exception.code, 'INVALID_POLICY')
+            self.assertNotIn('NetworkIQ', helper.TYPES)
+            for manifest in ('compiled_receivers=NetworkIQ,NetworkIQ', 'compiled_receivers=Unknown',
+                             'compiled_receivers=Kraken\nlocal_build_receivers=NetworkIQ'):
+                with self.subTest(manifest=manifest), self.assertRaises(helper.Refused) as caught:
+                    helper.parse_manifest('/fixture/manifest')
+                self.assertEqual(caught.exception.code, 'INVALID_MANIFEST')
 
 
 class InspectorTest(unittest.TestCase):

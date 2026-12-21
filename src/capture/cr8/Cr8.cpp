@@ -860,11 +860,11 @@ void Cr8::process(const std::vector<IqData*>& buffers) {
             for (auto it = buffers.rbegin(); it != buffers.rend(); ++it) (*it)->unlock();
             throw std::overflow_error("Dragon Labs CR-8 sample counter exhausted");
           }
+          samplesPublished_.fetch_add(static_cast<uint64_t>(item.count), std::memory_order_relaxed);
           nextEpochSample_.store(blockFirstSample + item.count, std::memory_order_release);
           samplePositionAvailable_.store(true, std::memory_order_release);
           for (auto it = buffers.rbegin(); it != buffers.rend(); ++it) (*it)->unlock();
 
-          samplesPublished_.fetch_add(static_cast<uint64_t>(item.count), std::memory_order_relaxed);
           Source::SampleTimePosition startPos{
             true, blockEpoch, blockFirstSample, -1, fs,
             settings_.clockSource, "cr8_libdlcr_unattested_host_callback_counter",

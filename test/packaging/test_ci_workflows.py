@@ -489,6 +489,8 @@ class WorkflowContracts(unittest.TestCase):
         self.assertEqual(len(producers), 1)
         producer = producers[0]
         self.assertNotIn("continue-on-error", producer)
+        self.assertLess(producer["run"].index("source script/stage-ci-zeromq.sh runtime"),
+                        producer["run"].index('ldd "$native"'))
         self.assertIn("test/gpu/product_parity_test.py", producer["run"])
         self.assertIn('--source-sha "$GITHUB_SHA"', producer["run"])
         for diagnostic_mode in ("--golden-only", "--policy-comparison", "--capture"):
