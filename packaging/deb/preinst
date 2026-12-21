@@ -171,13 +171,13 @@ import time
 UNIT = 'vectorwarp-receiver.service'
 TRUSTED = {
     '/opt/vectorwarp/libexec/vectorwarp-receiver-helper': {
-        # Reviewed v0.1.3, v0.1.5 and v0.1.6 dispatch each request in a
-        # separate worker thread; older/modified brokers must not be killed
-        # based on a singleton-task assumption.
+        # Only reviewed brokers that dispatch each request in a separate
+        # worker thread can safely use the singleton-task drain check.
         '61c06299e33f1783fee473d1738175d70c999845209173765dc321cdaf20824c',
         '5f74b7a8e7cf1efe46e099203b46ad272aa8b2b3ede01238b45072c84db97654',
         '7d62dda529e84f41682effc331949c4719eb3bc8e3b75e109e1ef387217ba996',
         '49ee5b3ddc7ee088fe8fc0c0a49cd2106a6ff20a44cece6c81bb1c65bea5a418',
+        '44f168a5f87329c4a430a8b9963edfab012080c8f7b592a2e4a48017dd9a48f6',
     },
     '/usr/lib/systemd/system/vectorwarp-receiver.service': {
         '5adbc6060313c6c0ad22318db9f2baa4bb34d673ec4b29449454999cb317a957',

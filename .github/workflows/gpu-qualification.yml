@@ -235,7 +235,7 @@ jobs:
       - name: Measure physical baseline and unified feature evidence
         run: |
           set -euo pipefail
-          # Refuse missing Ubuntu 24.04 runtime dependencies before replay.
+          source script/stage-ci-zeromq.sh runtime
           python3 -c 'import sys; assert sys.version_info >= (3, 11), "Python 3.11+ is required"'
           tar -C build/qualified-input -xzf build/qualified-input/unified-gpu-artifact.tar.gz
           while IFS= read -r -d '' native; do

@@ -1,6 +1,7 @@
 // Exercise the packaged receiver via its loader and a real loopback PUSH socket.
 #include "capture/NetworkFrame.h"
 #include "capture/ReceiverLoader.h"
+#include <cerrno>
 #include <chrono>
 #include <iostream>
 #include <thread>
@@ -41,10 +42,34 @@ void exercise(const std::string& mode, int port, int pacing=0) {
   });
   try {
     Context context;
-    Socket tx(context,ZMQ_PUSH);
+    Socket tx(context,ZMQ_PUSH), events(context,ZMQ_PAIR);
+    constexpr auto monitor="inproc://test-network-iq";
+    check(zmq_socket_monitor(tx.value,monitor,ZMQ_EVENT_DISCONNECTED|ZMQ_EVENT_HANDSHAKE_SUCCEEDED)==0 &&
+          zmq_connect(events.value,monitor)==0,"PUSH monitor failed");
+    auto expectEvent=[&](uint16_t expected) {
+      const auto deadline=std::chrono::steady_clock::now()+2500ms;
+      auto readPart=[&](void* dst,size_t size) {
+        for (;;) {
+          const auto left=std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline-std::chrono::steady_clock::now()).count();
+          check(left>0,"PUSH event timed out");
+          events.option(ZMQ_RCVTIMEO,static_cast<int>(left));
+          int n=zmq_recv(events.value,dst,size,0);
+          if (n>=0 || errno!=EINTR) return n;
+        }
+      };
+      for (;;) {
+        uint16_t event=0;
+        check(readPart(&event,sizeof(event))>=2 && readPart(nullptr,0)>=0,"PUSH monitor read failed");
+        if (event==expected) return;
+        // A connection attempt can close before its handshake completes.
+        check(event==ZMQ_EVENT_DISCONNECTED,"Unexpected PUSH handshake");
+      }
+    };
     tx.option(ZMQ_IMMEDIATE,1);
     tx.option(ZMQ_SNDTIMEO,2500);
     check(zmq_connect(tx.value,address.endpoint.c_str())==0,"PUSH connection failed");
+    expectEvent(ZMQ_EVENT_HANDSHAKE_SUCCEEDED);
     auto send=[&](const Bytes& bytes) {
       check(zmq_send(tx.value,bytes.data(),bytes.size(),0)==int(bytes.size()),"PUSH timeout");
     };
@@ -119,7 +144,9 @@ void exercise(const std::string& mode, int port, int pacing=0) {
             check(!a.get_length() && !b.get_length(),"Warmup leaked into the CPI buffers");
             return false;
           }
-          check(std::chrono::steady_clock::now()<deadline,"Input drain timed out");
+          if (std::chrono::steady_clock::now()>=deadline)
+            throw std::runtime_error(mode+" input drain timed out at stream "+std::to_string(tag)+
+              ", expected "+expected+", got "+blah2::receiver_health(rx));
           std::this_thread::sleep_for(1ms);
         }
         return true;
@@ -205,8 +232,10 @@ void exercise(const std::string& mode, int port, int pacing=0) {
     waitFor([&]{return rx->processing_epoch()>next;},"Malformed frame accepted");
     check(blah2::receiver_health(rx).find("\"invalidMessages\":1")!=std::string::npos,"No error counter");
     check(!rx->sample_time_position().available,"Stale source position");
-    check(zmq_disconnect(tx.value,address.endpoint.c_str())==0,"PUSH disconnect failed");
-    check(zmq_connect(tx.value,address.endpoint.c_str())==0,"PUSH reconnect failed");
+    // Rejection precedes socket teardown. Wait for the real peer disconnect
+    // and automatic reconnect so no warmup packet goes to the retiring pipe.
+    expectEvent(ZMQ_EVENT_DISCONNECTED);
+    expectEvent(ZMQ_EVENT_HANDSHAKE_SUCCEEDED);
     startStream(5);
     verify(5);
     check(blah2::receiver_health(rx).find("\"reconnects\":1,")!=std::string::npos,"No recovery status");
