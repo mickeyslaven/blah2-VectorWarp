@@ -4,6 +4,8 @@
 namespace shared_source {
 constexpr uint32_t magic=0x56575331;
 constexpr size_t header=sharedSourceHeaderBytes;
+// The ready message's count is a capability mask. Older workers send zero.
+constexpr uint32_t roleBindingCapability=1u;
 enum class Command:uint32_t{ready=1,join=2,push=3,reset=4,quit=5,bindRoles=6};
 struct Message {
  uint32_t tag=magic; Command command=Command::ready;
@@ -161,7 +163,7 @@ class Group final:public SharedSource{
  std::shared_ptr<RawSlotControl> leaseControl_;
  uint8_t* mappingBase_=nullptr;
  size_t joined_=0;uint64_t sequence_=0;
- bool started_=false,rawAckPending_=false,inputStarted_=false;
+ bool started_=false,rawAckPending_=false,inputStarted_=false,roleBinding_=false;
  std::array<bool,wideband_gpu::maxLanes> bound_{};uint64_t epoch_=0,next_=0;
  void invalidateLease(bool close){
   if(!leaseControl_)return;
@@ -212,6 +214,7 @@ public:
    [&](uint8_t* data,uint64_t size){initialize({data,size_t(size)},c,device);},device);
   const auto hello=receive(child_->fd(),Clock::now()+std::chrono::milliseconds(options_.startupMs));
   wire::require(hello.command==Command::ready&&!hello.sequence,"Shared source initialization failed");
+  roleBinding_=(hello.count&roleBindingCapability)!=0;
   mappingBase_=child_->data();
   leaseControl_->mappingKeepAlive=child_->detachMapping();
   leaseControl_->base=reinterpret_cast<std::complex<float>*>(mappingBase_+rawOffset(c));
@@ -242,10 +245,11 @@ public:
    const Fds fds{socket,memory};exchange(m,&fds);});
   ++joined_;return session;
  }
+ bool supportsRoleBinding()const noexcept override{return roleBinding_;}
  void bindLaneInputOrder(size_t lane,const std::vector<uint32_t>& physical)override{
   std::lock_guard<std::mutex> opLock(opMutex_);
   const auto& c=plan_.config();
-  wire::require(!inputStarted_&&!hasActiveLease()&&joined_==c.lanes.size()&&
+  wire::require(roleBinding_&&!inputStarted_&&!hasActiveLease()&&joined_==c.lanes.size()&&
    lane<joined_&&!bound_[lane]&&physical.size()==c.channels,"Shared source role binding is outside startup");
   Message m;m.command=Command::bindRoles;m.lane=uint32_t(lane);
   uint32_t seen=0;
@@ -406,7 +410,10 @@ int runSharedSourceWorker(const SharedSourceFactory& factory){
   const auto* data=static_cast<const uint8_t*>(address);std::string device;
   const auto c=decode({data,bytes},device);wideband_gpu::Plan validate(c);
   backend=factory(c,device);wire::require(bool(backend),"Shared source module rejected configuration");
-  send(3,Message{});uint64_t sequence=0,epoch=0,next=0;bool started=false,inputStarted=false;
+  auto* binding=dynamic_cast<SharedSourceRoleBinding*>(backend.get());
+  Message ready;
+  if(binding)ready.count=roleBindingCapability;
+  send(3,ready);uint64_t sequence=0,epoch=0,next=0;bool started=false,inputStarted=false;
   std::array<bool,wideband_gpu::maxLanes> bound{};
   result.assign(c.lanes.size(),-1);lanes.reserve(c.lanes.size());
   for(;;){
@@ -437,7 +444,6 @@ int runSharedSourceWorker(const SharedSourceFactory& factory){
     wire::require(rights[0]<0&&!inputStarted&&lanes.size()==c.lanes.size()&&
      m.lane<lanes.size()&&!bound[m.lane]&&!m.first&&!m.epoch&&!(uint64_t(m.count)>>(4u*c.channels)),
      "Invalid shared source role binding");
-    auto* binding=dynamic_cast<SharedSourceRoleBinding*>(backend.get());
     wire::require(binding,"Shared source module does not support role binding");
     std::vector<uint32_t> physical;
     for(uint32_t slot=0;slot<c.channels;++slot)physical.push_back((m.count>>(4u*slot))&15u);

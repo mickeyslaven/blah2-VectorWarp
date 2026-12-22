@@ -4186,10 +4186,11 @@ bool RadarBank::tryBindAutomaticInputRoles(
     const auto& old = context.config;
     if (lane.referenceChannel == old.referenceChannel &&
         lane.surveillanceChannels == old.surveillanceChannels) continue;
-    if (old.arrayReference || old.coherentFusion ||
+    if (old.arrayReference || old.coherentFusion || old.advanced.residentDiagnostics ||
         old.surveillanceChannels.size() + 1 != channelCount_ ||
         lane.surveillanceChannels.size() != old.surveillanceChannels.size() ||
-        (context.residentConfiguration && !old.sharedCaptureSource))
+        (context.residentConfiguration && !old.sharedCaptureSource) ||
+        (old.sharedCaptureSource && !old.sharedCaptureSource->supportsRoleBinding()))
       return false;
     const auto& prepared = context.definition;
     if (!prepared.automaticInputRoles || prepared.hasInputRoles ||

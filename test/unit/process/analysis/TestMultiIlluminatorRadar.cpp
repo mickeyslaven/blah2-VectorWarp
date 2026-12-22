@@ -6635,6 +6635,14 @@ TEST_CASE("automatic role binding processes the first CPI with its physical fron
   auto changedMode = selected;
   changedMode.atscReferenceMode = "remod";
   REQUIRE_THROWS_AS(rebound.tryBindAutomaticInputRoles({changedMode}), std::invalid_argument);
+  channelizer::IlluminatorChannelizerBank host(configured.frequencyHz, captureRate, 2, {configured});
+  REQUIRE_THROWS_AS(host.bindAutomaticInputRoles({retuned}), std::invalid_argument);
+  host.bindAutomaticInputRoles({selected});
+  std::vector<std::vector<std::complex<float>>> raw(2, std::vector<std::complex<float>>(4000));
+  auto outputs = host.process(raw, 0);
+  REQUIRE(outputs.front().frontendPlan->identity() == selected.frontendPlan->identity());
+  host.reset();
+  REQUIRE_THROWS_AS(host.bindAutomaticInputRoles({selected}), std::logic_error);
   REQUIRE(rebound.tryBindAutomaticInputRoles({selected}));
   auto input = signal(selected.id, selected.frequencyHz, rate, 2, 2, 2000, 8, 30, 4);
   input.frontendPlan = selected.frontendPlan;

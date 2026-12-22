@@ -572,15 +572,11 @@ void failure(const std::string&exe,const char*mode){
 }
 }
 namespace {
-class SharedDouble final:public SharedSourceBackend,public SharedSourceRoleBinding {
+class SharedDouble:public SharedSourceBackend {
+protected:
  std::string mode;uint32_t joined=0;bool active=false,bound=false;
 public:
  explicit SharedDouble(std::string device):mode(std::move(device)){}
- void bindLaneInputOrder(size_t lane,const std::vector<uint32_t>& physical)override{
-  check(!active&&joined==2&&lane==1&&physical==std::vector<uint32_t>{1,0},
-   "Shared role binding differs from selected physical channels");
-  bound=true;
- }
  std::unique_ptr<Backend> createLane(size_t lane,const Config& c,const Mapping& m)override{
   check(lane==joined++&&c.coherent.deviceSource&&!(c.presence&bit(Section::canonical)),"Group materialized canonical lane IQ");
   return std::make_unique<Double>(c,m);
@@ -596,6 +592,15 @@ public:
  }
  void reset()override{active=false;}
  void shutdown()override{check(joined==2&&active,"Group released without processing both attached lanes");}
+};
+class BindingDouble final:public SharedDouble,public SharedSourceRoleBinding {
+public:
+ using SharedDouble::SharedDouble;
+ void bindLaneInputOrder(size_t lane,const std::vector<uint32_t>& physical)override{
+  check(!active&&joined==2&&lane==1&&physical==std::vector<uint32_t>{1,0},
+   "Shared role binding differs from selected physical channels");
+  bound=true;
+ }
 };
 Config groupedConfig(const blah2::wideband_gpu::Config& source,size_t lane){
  auto c=configuration();c.geometry.channels=1;c.surveillanceChannels={1};
@@ -617,6 +622,7 @@ void sharedRawLeaseChecks(const std::string& exe){
  auto c0=groupedConfig(capture,0),c1=groupedConfig(capture,1);
 
  auto src=createSharedSource(capture,"bound-test-double",o);
+ check(src->supportsRoleBinding(),"Worker failed to advertise role binding");
  // Reject reservation before all lanes are attached.
  reject([&]{(void)src->acquireRawSlot(128,2);},"Raw slot acquired before lane attachment");
  auto l=src->createLane(c0,o);auto r=src->createLane(c1,o);
@@ -662,8 +668,9 @@ void sharedRawLeaseChecks(const std::string& exe){
  // Bit-for-bit Dispatch & payload equivalence: acquireRawSlot + commitRawSlot vs pushRaw.
  auto refSrc=createSharedSource(capture,"cpu-test-double",o);
  auto rl=refSrc->createLane(c0,o);auto rr=refSrc->createLane(c1,o);
+ check(!refSrc->supportsRoleBinding(),"Legacy worker advertised role binding");
+ reject([&]{refSrc->bindLaneInputOrder(1,{1,0});},"Legacy worker received unsupported binding");
  const auto refD0=refSrc->pushRaw(raw,1,0);
- reject([&]{refSrc->bindLaneInputOrder(1,{1,0});},"Role binding after first input accepted");
  const auto refD1=refSrc->pushRaw(raw,129,0);
  {
   auto lease0=src->acquireRawSlot(128,2);
@@ -716,6 +723,7 @@ void sharedRawLeaseChecks(const std::string& exe){
  }
  // Interleaving pushRaw after committed lease works seamlessly.
  src->pushRaw(raw,257,0);
+ reject([&]{src->bindLaneInputOrder(0,{1,0});},"Role binding after first input accepted");
 
  // F5 caller serialization contract: reset() and shutdown() MUST fail closed
  // while any RawSlotLease is active (including when another thread is actively
@@ -989,7 +997,12 @@ void sharedChecks(const std::string& exe){
 int main(int argc,char**argv)try{
  if(argc==2&&std::strcmp(argv[1],"--trace-pipe-empty")==0){tracePipeChildHelper("pipe_empty_1mb");return 0;}
  if(argc==2&&std::strcmp(argv[1],"--trace-pipe-full")==0){tracePipeChildHelper("pipe_full");return 0;}
- if(argc==2&&std::strcmp(argv[1],"--resident-source-v1")==0)return runSharedSourceWorker([](const auto&,const auto& device){if(device=="fp64-unavailable")throw std::runtime_error("FP64 unavailable");return std::make_unique<SharedDouble>(device);});
+ if(argc==2&&std::strcmp(argv[1],"--resident-source-v1")==0)return runSharedSourceWorker(
+  [](const auto&,const auto& device)->std::unique_ptr<SharedSourceBackend>{
+   if(device=="fp64-unavailable")throw std::runtime_error("FP64 unavailable");
+   if(device=="bound-test-double")return std::make_unique<BindingDouble>(device);
+   return std::make_unique<SharedDouble>(device);
+  });
  if(argc==2&&std::strcmp(argv[1],"--shared-source-only")==0){sharedChecks(argv[0]);return 0;}
  if(argc==2&&std::strcmp(argv[1],"--shared-raw-lease-only")==0){sharedRawLeaseChecks(argv[0]);std::cout<<"COMPLETE shared-raw-lease CPU-only cases="<<cases<<" checks="<<checks<<" gpu_execution=0\n";return 0;}
  if(argc==2&&std::strcmp(argv[1],"--temporal-v1")==0){

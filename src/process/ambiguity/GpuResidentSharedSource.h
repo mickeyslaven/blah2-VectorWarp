@@ -181,6 +181,7 @@ public:
 
  virtual ~SharedSource()=default;
  virtual std::unique_ptr<Session> createLane(const Config&,const GpuProcessOptions&)=0;
+ virtual bool supportsRoleBinding()const noexcept=0;
  virtual void bindLaneInputOrder(size_t lane,const std::vector<uint32_t>& physical)=0;
  virtual wideband_gpu::Dispatch pushRaw(const wideband_gpu::Backend::InputView&,uint64_t first,uint64_t epoch)=0;
  virtual RawSlotLease acquireRawSlot(uint32_t samples,uint32_t channels)=0;
