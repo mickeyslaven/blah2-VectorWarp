@@ -2694,6 +2694,17 @@ class MultiIlluminatorTrackFuser {
     if (preCohort && preCohort.key === this.lastKey && preCohort.timestamp === this.lastResult?.timestamp)
       return this.snapshot();
     const preEpochKey = preCohort ? canonicalEpochOf(preCohort.capture_epoch_exact, preCohort.capture_epoch) : null;
+    if (preCohort && !preCohort.evidence_lineage_verified && this.lastResult &&
+        preEpochKey === canonicalEpochOf(this.lastResult.capture_epoch_exact, this.lastResult.capture_epoch) &&
+        validLocation(this.config?.location?.rx)) {
+      const enabled = (this.config?.process?.multi_illuminator?.illuminators || []).filter(item => item?.enabled === true);
+      const ids = new Set(enabled.map(item => item.id));
+      const preFirst = preCohort.capture_first_input_sample_exact ?? String(preCohort.capture_first_input_sample);
+      const preEnd = preCohort.capture_end_input_sample_exact ?? String(preCohort.capture_end_input_sample);
+      if (ids.size >= 2 && ids.size === enabled.length && frames.every(frame => ids.has(frame.id)) &&
+          this.seenCaptureIntervals.get(`${preFirst}:${preEnd}`) === preCohort.timestamp)
+        return this.snapshot();
+    }
     const result = fuseTrackCohort(frames, this.config, {}, {
       bearingConstraints,
       recentActiveTracks: this.recentActiveTracks,

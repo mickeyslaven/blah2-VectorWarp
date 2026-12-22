@@ -168,4 +168,22 @@ assert.ok(macFilenames.length > 0);
 assert.ok(macFilenames.every(filename => path.dirname(filename) === macState),
   'macOS lane evidence must stay in the configured per-user state directory');
 
+// String-serialized map frames must not pass null precomputedRfSample and drop RF metrics.
+{
+  const seenOpts = [];
+  const strEv = new MultiIlluminatorEvidence(config, {get() {}}, {
+    suspiciousFilename: null,
+    createLanes(lane) {
+      const make = () => ({limits: {minDelayKm: 0, maxDelayKm: 50}, state: {},
+        acceptMap(_map, opts) { seenOpts.push(opts.precomputedRfSample); },
+        acceptDetection() {}, acceptTracker() {}, acceptTiming() {}, close() {}});
+      return {exact: make(), operational: make()};
+    }});
+  strEv.accept({id: 'fm-a', timestamp: 1000,
+    map: JSON.stringify({timestamp: 1000, data: [[-10, -20]], delay: [1, 2], doppler: [0]})});
+  assert.deepEqual(seenOpts, [undefined, undefined],
+    'JSON-string frame.map must leave precomputedRfSample undefined so acceptMap parses it');
+  strEv.close();
+}
+
 console.log('Per-illuminator evidence identities, isolation and non-merged aggregate passed.');

@@ -988,7 +988,7 @@ app.get(route, async (req, res, next) => {
   }
   catch (error) { next(error); }
 });
-app.get('/api/tracker/fused', async (req, res) => {
+app.get('/api/tracker/fused', async (req, res, next) => {
   const geographic = geographicContext(config);
   const localReplay = geographic.replay === true;
   const localProvenance = {mode: localReplay ? 'replay' : 'live', replay: localReplay};
@@ -1029,7 +1029,8 @@ app.get('/api/tracker/fused', async (req, res) => {
       held_out_truth: true, adsb_used_by_solver: false, available: false,
       error: error.message};
   }
-  res.json({...fused, replay: fusedReplay, geographic_provenance: fusedProvenance, validation});
+  try { await sendDisplayResponse(req, res, {...fused, replay: fusedReplay, geographic_provenance: fusedProvenance, validation}); }
+  catch (error) { next(error); }
 });
 app.get('/api/tracker/native', (req, res) => {
   if (req.query.illuminator) {

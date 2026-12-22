@@ -88,6 +88,7 @@ public:
  }
  // The existing frame boundary remains memory-only, including failure/reset.
  void flush()noexcept{active_=false;}
+ void reset()noexcept{storage_.clear();frames_=0;active_=false;storage_.accept(limit_!=0);}
  // Only teardown or an explicit offline test may drain a sink. Live objects
  // have no stored bytes, so even a blocked inherited stderr remains untouched.
  void drain(std::ostream& sink=std::cerr)noexcept{

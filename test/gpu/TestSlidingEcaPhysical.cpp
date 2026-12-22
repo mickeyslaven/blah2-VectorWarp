@@ -237,9 +237,6 @@ struct WidebandIngressQualification {
 
     ResidentWidebandIngress streamNoEca(context, front, radarNoEca);
     ResidentWidebandIngress streamEca(context, front, radarEca);
-    // The same physical signal reaches the prepared reference slot even
-    // when capture delivers both channels in the opposite order.
-    streamEca.bindLaneInputOrder(0, {1, 0});
     require(streamEca.lanes_[0].slidingEca != nullptr, "ResidentWidebandIngress did not instantiate GpuSlidingEca");
     require(streamEca.lanes_[0].capacity > streamNoEca.lanes_[0].capacity,
       "ResidentWidebandIngress did not expand ring capacity for Sliding ECA lookahead");
@@ -251,6 +248,27 @@ struct WidebandIngressQualification {
     Buffer dstEca(*context, 2ull * cpiSamples * 16ull, devLocal);
     Buffer rbNoEca(*context, 2ull * cpiSamples * 16ull, hostVis, hostCoh);
     Buffer rbEca(*context, 2ull * cpiSamples * 16ull, hostVis, hostCoh);
+
+    // Pre-capture eager promote compilation and synthetic warmup must leave
+    // liveInputStarted() false so automatic channel role binding still succeeds.
+    streamNoEca.prepareLaneOutput(0, dstNoEca);
+    streamEca.prepareLaneOutput(0, dstEca);
+    require(streamNoEca.lanes_[0].promote != nullptr, "prepareLaneOutput did not eagerly compile promote kernel");
+    std::vector<std::complex<float>> warmupCh0(rawPerCpi, {0.25f, -0.15f});
+    std::vector<std::complex<float>> warmupCh1(rawPerCpi, {0.40f, 0.20f});
+    wideband_gpu::Backend::InputView warmupIn{{warmupCh0.data(), warmupCh1.data()}, rawPerCpi};
+    streamEca.pushWarmupRaw(warmupIn, 0, 0);
+    integration::matched_cfar::FrameStamp warmupStamp{0, 1, 0, rawPerCpi, 1, 42, 0, 1, 0};
+    streamEca.promoteWindow(0, dstEca, warmupStamp);
+    streamEca.reset();
+    require(!streamEca.liveInputStarted(), "Startup warmup must not lock liveInputStarted before capture");
+    require(!streamEca.poisoned(), "Startup warmup must not poison wideband ingress");
+    require(streamEca.rawBlockCount() == 0 && streamEca.rawUploadedBytes() == 0 &&
+      streamEca.sourceLastEnd() == 0 && streamEca.completedLaneMask() == 0,
+      "reset() after startup warmup must zero ingress accounting");
+    // The same physical signal reaches the prepared reference slot even
+    // when capture delivers both channels in the opposite order.
+    streamEca.bindLaneInputOrder(0, {1, 0});
 
     const uint32_t numCpis = 4;
     std::mt19937 rng(991177u);

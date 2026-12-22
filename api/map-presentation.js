@@ -5,8 +5,8 @@ const zlib = require('zlib');
 let cachedSource = null;
 let cachedKey = '';
 let cachedResult = null;
-let cachedEncodedSource = null;
-let cachedEncodedResult = null;
+const encodedCache = new Map();
+const MAX_ENCODED_CACHE = 2;
 const pendingEncodedResults = new Map();
 
 function requestedLimit(value) {
@@ -102,13 +102,18 @@ async function encodeMapResponseAsync(frame, query = {}, acceptEncoding = '') {
   const body = typeof presented === 'string' ? presented : JSON.stringify(presented);
   if (!/(?:^|[\s,])gzip(?:[\s,;]|$)/i.test(acceptEncoding))
     return {body, contentEncoding: null};
-  if (cachedEncodedSource === presented && cachedEncodedResult)
-    return cachedEncodedResult;
+  if (encodedCache.has(presented)) {
+    const hit = encodedCache.get(presented);
+    encodedCache.delete(presented);
+    encodedCache.set(presented, hit);
+    return hit;
+  }
   if (pendingEncodedResults.has(presented)) return pendingEncodedResults.get(presented);
   const pending = gzip(body).then(compressed => {
     const result = {body: compressed, contentEncoding: 'gzip'};
-    cachedEncodedSource = presented;
-    cachedEncodedResult = result;
+    encodedCache.delete(presented);
+    encodedCache.set(presented, result);
+    if (encodedCache.size > MAX_ENCODED_CACHE) encodedCache.delete(encodedCache.keys().next().value);
     return result;
   }).finally(() => pendingEncodedResults.delete(presented));
   pendingEncodedResults.set(presented, pending);

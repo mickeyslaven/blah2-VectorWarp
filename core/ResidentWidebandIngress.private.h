@@ -102,7 +102,25 @@ public:
   }
   frontend_=std::make_unique<Device>(context_,std::move(config),true,std::move(directRings),std::move(sharedRaw));
   command_.allocate();
+  frontend_->wake();
  }
+ void prepareLaneOutput(size_t index,Buffer& dest){
+  if(poisoned_)throw std::logic_error("Discard failed wideband device session");
+  auto& lane=lanes_.at(index);
+  const uint32_t count=config().channels*lane.window;
+  dest.requireDeviceLocal("canonical lane CPI");
+  if(dest.mapped||dest.bytes!=uint64_t(count)*16||(lane.destination&&lane.destination!=&dest))
+   throw std::logic_error("Wideband device destination or geometry changed");
+  if(lane.slidingEca){
+   lane.slidingEca->preparePromote(dest,config().channels);
+   lane.destination=&dest;
+  }else if(!lane.promote){
+   lane.promote=std::make_unique<Kernel>(*context_,promoteSource().c_str(),std::vector<Buffer*>{lane.ring.get(),&dest},16);
+   lane.destination=&dest;
+  }
+ }
+ bool liveInputStarted()const noexcept{return inputStarted_;}
+ bool poisoned()const noexcept{return poisoned_;}
  const wideband_gpu::Config& config()const{return frontend_->config();}
  // Raw samples and FIR history stay in physical order. Route the gather
  // into prepared slots before either sliding ECA or direct promotion.
@@ -130,6 +148,16 @@ public:
   for(auto& lane:lanes_)lane.oldest=lane.end=0;
  }
  void pushRaw(const wideband_gpu::Backend::InputView& samples,uint64_t first,uint64_t epoch){
+  pushRawImpl(samples,first,epoch,true);
+ }
+ // Startup-only synthetic warmup path. Leaves inputStarted_ false so pre-capture
+ // automatic channel role binding remains valid after reset().
+ void pushWarmupRaw(const wideband_gpu::Backend::InputView& samples,uint64_t first,uint64_t epoch){
+  if(inputStarted_)throw std::logic_error("Cannot run wideband warmup after live capture");
+  pushRawImpl(samples,first,epoch,false);
+ }
+private:
+ void pushRawImpl(const wideband_gpu::Backend::InputView& samples,uint64_t first,uint64_t epoch,bool markLiveInput){
   if(poisoned_||!samples.samples||samples.samples>config().maxInputSamples||
      first>UINT64_MAX-samples.samples||epoch==UINT64_MAX||
      (lanes_.front().epoch!=UINT64_MAX&&epoch!=lanes_.front().epoch)||
@@ -156,12 +184,13 @@ public:
     lane.end=next;copiedLanes|=1u<<index;
    }
    if(!started_)first_=first;
-   inputStarted_=started_=true;epoch_=epoch;end_=first+samples.samples;
+   started_=true;
+   if(markLiveInput)inputStarted_=true;
+   epoch_=epoch;end_=first+samples.samples;
    completedLaneMask_=copiedLanes;
    ++blockCount_;uploadedBytes_+=rawBytes;
   }catch(...){poisoned_=true;throw;}
  }
-private:
  friend struct WidebandIngressQualification;
  void recordPromoteWindow(VkCommandBuffer cb,size_t index,Buffer& dest,const Stamp& stamp){
   auto& lane=lanes_.at(index);
