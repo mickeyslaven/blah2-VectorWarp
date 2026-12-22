@@ -12,6 +12,13 @@
 #include <rapidjson/writer.h>
 
 // constructor
+static std::string asciiLower(std::string value)
+{
+  for (char& ch : value)
+    if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+  return value;
+}
+
 HackRf::HackRf(std::string _type, uint32_t _fc, uint32_t _fs, 
   std::string _path, bool *_saveIq, std::vector<std::string> _serial,
   std::vector<uint32_t> _gainLna, std::vector<uint32_t> _gainVga, 
@@ -19,6 +26,7 @@ HackRf::HackRf(std::string _type, uint32_t _fc, uint32_t _fs,
     : Source(_type, _fc, _fs, _path, _saveIq)
 {
   serial = _serial;
+  for (auto& s : serial) s = asciiLower(s);
   ampEnable = _ampEnable;
   if (serial.size() != 2 || _gainLna.size() != 2 || _gainVga.size() != 2 ||
       ampEnable.size() != 2 || serial[0].empty() || serial[1].empty() || serial[0] == serial[1])
@@ -85,7 +93,7 @@ void HackRf::start()
     unsigned matches = 0;
     for (int index = 0; index < list->devicecount; ++index) {
       if (!list->serial_numbers[index]) continue;
-      const std::string found(list->serial_numbers[index]);
+      const std::string found = asciiLower(std::string(list->serial_numbers[index]));
       if (found.size() >= serial[role].size() &&
           found.compare(found.size() - serial[role].size(),
             serial[role].size(), serial[role]) == 0) {

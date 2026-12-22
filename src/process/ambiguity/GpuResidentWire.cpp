@@ -79,8 +79,8 @@ void validateConfig(const Config& c){
  require(!r.atscRemodWhiten||r.atscRemodulation,
   "Resident ATSC whitening requires ATSC remodulation");
  require(!r.atscRemodWhiten||(std::isfinite(r.atscRemodWhiteningReg)&&
-  r.atscRemodWhiteningReg>=1e-6&&r.atscRemodWhiteningReg<=10.0),
-  "Resident ATSC whitening regularization must be finite in [1e-6, 10.0]");
+  r.atscRemodWhiteningReg>=1e-4&&r.atscRemodWhiteningReg<=1.0),
+  "Resident ATSC whitening regularization must be finite in [1e-4, 1.0]");
  if(r.ofdmConditioning.enabled){
   const auto& o=r.ofdmConditioning;
   require(!r.atscPilotAided&&!r.atscRemodulation,
@@ -92,7 +92,7 @@ void validateConfig(const Config& c){
   require(std::isfinite(o.occupiedBandwidthHz)&&o.occupiedBandwidthHz>0.0&&
    std::isfinite(o.reciprocalRegularization)&&o.reciprocalRegularization>=0.0&&
    std::isfinite(o.ecaDeconvRegularization)&&o.ecaDeconvRegularization>=0.0&&
-   std::isfinite(o.maxSpectralBoostDb)&&o.maxSpectralBoostDb>=0.0&&o.maxSpectralBoostDb<=120.0&&
+   std::isfinite(o.maxSpectralBoostDb)&&o.maxSpectralBoostDb>=0.0&&o.maxSpectralBoostDb<=20.0&&
    std::isfinite(o.localMedianBandwidthHz)&&o.localMedianBandwidthHz>0.0,
    "Resident OFDM reference conditioning parameters invalid");
  }

@@ -417,7 +417,7 @@ async function saveAndAssert(label, expected) {
       window.fixtureDraft().process.clutter.enable = false;
       window.renderEditor();
       const rangeWrap = window.document.querySelector('[data-path="process.clutter.followAmbiguity"]').closest('.composite-custom');
-      const ecaDetails = window.document.querySelector('details.clutter-sliding-eca');
+      const ecaDetails = window.document.querySelector('.clutter-sliding-eca');
       assert.ok(ecaDetails && ecaDetails.querySelector('.config-hint'), `${receiver}: Sliding ECA guidance survives renderEditor`);
       assert.equal(rangeWrap.hidden, true, `${receiver}: delay range stays hidden when Off`);
       assert.equal(ecaDetails.hidden, true, `${receiver}: Sliding ECA tuning stays hidden when Off`);

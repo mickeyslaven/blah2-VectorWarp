@@ -1508,17 +1508,17 @@ class EvidenceStatistics {
     const setting = (name, fallback, valid = finite) =>
       valid(unmatched[name]) ? unmatched[name] : fallback;
     this.unmatchedMotion = {enabled: unmatched.enabled === true,
-      minimumSimilarity: setting('minimum_similarity', .9),
-      allowKinematicFallback: unmatched.allow_kinematic_fallback !== false,
+      minimumSimilarity: setting('minimum_similarity', .95),
+      allowKinematicFallback: unmatched.allow_kinematic_fallback === true,
       minimumMeasuredFraction: setting('minimum_measured_fraction', .5),
       minimumDelayMotionKm: setting('minimum_delay_motion_km', .25),
       minimumNetDelayMotionKm: setting('minimum_net_delay_motion_km', .05),
       maximumDelayFitRmsKm: setting('maximum_delay_fit_rms_km', .05),
       maximumKinematicErrorMps: setting('maximum_kinematic_error_mps', 20),
-      minimumMeasuredCpis: setting('minimum_measured_cpis', 6, Number.isInteger),
-      minimumDurationSeconds: setting('minimum_duration_seconds', 5),
+      minimumMeasuredCpis: setting('minimum_measured_cpis', 8, Number.isInteger),
+      minimumDurationSeconds: setting('minimum_duration_seconds', 7),
       minimumAbsoluteDopplerHz: setting('minimum_absolute_doppler_hz', 30),
-      minimumIntervalMs: setting('minimum_interval_seconds', 60) * 1000,
+      minimumIntervalMs: setting('minimum_interval_seconds', 300) * 1000,
       nextAt: 0, nextScanAt: 0, emitted: new Set()};
     this.passHistoryBytes = 0;
     this.load();

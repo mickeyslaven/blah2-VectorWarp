@@ -227,6 +227,7 @@ try {
   fusion.process.surveillance_fusion.mode = 'coherent_beam_bank';
   fusion.process.surveillance_fusion.beams = 6;
   fusion.process.surveillance_fusion.effective_beam_trials = 6;
+  fusion.process.surveillance_fusion.direct_path_null_db = 12;
   fusion.process.detection.integration_cpis = 2;
   fusion.process.detection.integration_motion_bins = 1;
   fusion.process.detection.track_before_detect = {...fusion.process.detection.track_before_detect,
@@ -260,6 +261,7 @@ try {
       'process.surveillance_fusion.mode',
       'process.surveillance_fusion.beams',
       'process.surveillance_fusion.effective_beam_trials',
+      'process.surveillance_fusion.direct_path_null_db',
       'process.detection.integration_cpis',
       'process.detection.integration_motion_bins',
       'process.detection.track_before_detect.enable',

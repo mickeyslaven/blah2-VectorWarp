@@ -124,6 +124,13 @@
       clutter.delayMin = scaled(clutter.delayMin, false);
       clutter.delayMax = scaled(clutter.delayMax, true);
     }
+    if (object(clutter.sparse_eca_cd) && clutter.sparse_eca_cd.enable === true) {
+      const clampSparse = value => Math.max(-65536, Math.min(65536, value));
+      const cd = {...clutter.sparse_eca_cd};
+      cd.min_lag = clampSparse(scaled(cd.min_lag ?? 9, false));
+      cd.max_lag = clampSparse(scaled(cd.max_lag ?? 400, true));
+      clutter.sparse_eca_cd = cd;
+    }
     detection.minDelay = scaled(detection.minDelay, true);
     if (scaleNeighborhoods) {
       detection.nGuard = scaleRadius(detection.nGuard, 127, 'CFAR guard radius');
@@ -376,17 +383,30 @@
   function cleanupDisabledFeatureDependents(processConfig, {replay = false} = {}) {
     if (!object(processConfig)) return processConfig;
     const clutter = object(processConfig.clutter) ? processConfig.clutter : null;
-    if (clutter?.enable === false) {
-      if (object(clutter.sliding_eca) && clutter.sliding_eca.enable === true)
-        clutter.sliding_eca.enable = false;
-      if (object(clutter.sparse_eca_cd) && clutter.sparse_eca_cd.enable === true)
-        clutter.sparse_eca_cd.enable = false;
-    }
     const detection = object(processConfig.detection) ? processConfig.detection : null;
     const tbd = detection && object(detection.track_before_detect) ? detection.track_before_detect : null;
     const tracker = object(processConfig.tracker) ? processConfig.tracker : null;
     const initiate = tracker && object(tracker.initiate) ? tracker.initiate : null;
     const bearing = object(processConfig.bearing) ? processConfig.bearing : null;
+
+    if (clutter?.enable === false) {
+      if (object(clutter.sliding_eca) && clutter.sliding_eca.enable === true)
+        clutter.sliding_eca.enable = false;
+      if (object(clutter.sparse_eca_cd) && clutter.sparse_eca_cd.enable === true)
+        clutter.sparse_eca_cd.enable = false;
+      if (object(processConfig.evidence?.causal_funnel) && processConfig.evidence.causal_funnel.enabled === true)
+        processConfig.evidence.causal_funnel.enabled = false;
+      if (bearing && bearing.enable === true) bearing.enable = false;
+      if (bearing && bearing.reference_anchor === 'fixed_site_projected')
+        bearing.reference_anchor = 'live_eigenbeam';
+      if (tracker && Object.prototype.hasOwnProperty.call(tracker, 'beam_tolerance'))
+        delete tracker.beam_tolerance;
+    }
+    if (processConfig.surveillance_fusion?.mode === 'noncoherent' && bearing) {
+      if (bearing.enable === true) bearing.enable = false;
+      if (bearing.reference_anchor === 'fixed_site_projected')
+        bearing.reference_anchor = 'live_eigenbeam';
+    }
 
     if (detection?.enable === false) {
       if (tracker && tracker.enable === true) tracker.enable = false;
@@ -426,6 +446,8 @@
           tbd.dyadic_expiry_observation === true)
         tbd.dyadic_expiry_observation = false;
     }
+    if (bearing && bearing.enable === false && bearing.reference_anchor === 'fixed_site_projected')
+      bearing.reference_anchor = 'live_eigenbeam';
     if (tracker && Object.prototype.hasOwnProperty.call(tracker, 'beam_tolerance')) {
       if (detection?.enable === false || tracker.enable === false || tbd?.enable !== true ||
           (tbd.max_cpis !== undefined && ![4, 8].includes(tbd.max_cpis)) ||

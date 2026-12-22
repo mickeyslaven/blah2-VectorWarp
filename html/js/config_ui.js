@@ -145,12 +145,10 @@ function renderClutterSettings() {
 
   const ecaDefaults = {enable: false, min_lag: -4, max_lag: 4, window_ms: 25, step_ms: 2.5, diagonal_loading: 0.001};
   const ecaState = {...ecaDefaults, ...(clutter.sliding_eca && typeof clutter.sliding_eca === 'object' ? clutter.sliding_eca : {})};
-  const ecaTuning = document.createElement('details');
-  ecaTuning.className = 'config-group composite-custom clutter-sliding-eca';
+  const ecaTuning = document.createElement('div');
+  ecaTuning.className = 'config-fields composite-custom clutter-sliding-eca';
   ecaTuning.hidden = currentAlgorithm !== 'sliding_eca';
-  const ecaSummary = document.createElement('summary'); ecaSummary.textContent = 'Sliding ECA tuning';
-  const ecaFields = document.createElement('div'); ecaFields.className = 'config-fields';
-  ecaTuning.append(ecaSummary, ecaFields);
+  const ecaFields = ecaTuning;
   const ecaGuidance = document.createElement('p');
   ecaGuidance.className = 'config-hint';
   const updateEcaGuidance = () => {
@@ -184,6 +182,7 @@ function renderClutterSettings() {
     custom.hidden = value === 'off' || configProfiles.clutterRangeMode(activeConfig) !== 'custom';
     ecaTuning.hidden = value !== 'sliding_eca';
     if (value === 'sliding_eca') updateEcaGuidance();
+    if (value === 'off') syncProcessControlsInDom();
     refreshSettingsFilter();
   });
   if (activeConfig.process.multi_illuminator?.enabled === true) {
@@ -438,6 +437,7 @@ function renderPerformanceSettings() {
       configProfiles.cleanupDisabledFeatureDependents(config.process,
         {replay: config.capture?.replay?.state === true});
     });
+    syncProcessControlsInDom();
   });
   body.appendChild(compositeField('Processing hardware',
     'Hardware selection preserves radar settings. Unsupported combinations must be corrected before saving.',
@@ -701,7 +701,7 @@ function renderSiteSettings() {
     const label = document.createElement('label');
     label.textContent = perChannel ? 'Channel transmitters' : title;
     label.htmlFor = `site-select-${role}`;
-    const rawSite = activeConfig.location[role];
+    const rawSite = activeConfig.location?.[role];
     const current = siteValue(rawSite);
     const named = typeof rawSite?.name === 'string' && rawSite.name.trim() &&
       !/^Set (receiver|transmitter) site$/.test(rawSite.name);
@@ -1018,8 +1018,10 @@ function experimentalSettingCapability(path, config = activeConfig, fieldRules =
       reason: 'Enable eight-CPI track before detect, causal coherent continuation, detection and tracking first.'};
   }
   if (path.startsWith('process.reference_synthesis.target_protection_'))
-    return {available: available.targetProtection,
-    reason: 'Target protection requires single-lane coherent-beam-bank replay, confirmed geometry, and explicit CPU or portable GPU; AUTO/resident reference does not implement this statistic.'};
+    return {available: available.targetProtection ||
+      (path === 'process.reference_synthesis.target_protection_enabled' &&
+        config?.process?.reference_synthesis?.target_protection_enabled === true),
+    reason: 'Target protection requires single-lane coherent-beam-bank processing, confirmed geometry, and explicit CPU or portable GPU; AUTO/resident reference does not implement this statistic.'};
   if (path.startsWith('save.complex_cutout.')) return {available: available.complexCutout,
     reason: 'Complex CAF export requires replay and explicit CPU or portable GPU. AUTO/resident routes do not expose the required complex maps.'};
   if (path.startsWith('process.tracker.initiate.doppler_ridge_clutter.'))
@@ -1046,8 +1048,6 @@ function updateProcessingControlAvailability(root = document.getElementById('con
       if (Array.isArray(ch) && (ch.length > 1 || ch.some(v => v >= count)) && count < 3) return true;
       return available.topology.referenceConstruction.available && available.topology.referenceMode === 'array_eigenbeam';
     }
-    if (path === 'process.reference_synthesis.target_protection_enabled' &&
-        activeConfig.process?.reference_synthesis?.target_protection_enabled === true) return true;
     if (path === 'process.detection.track_before_detect.enable' &&
         activeConfig.process?.detection?.track_before_detect?.enable === true) return true;
     if (path === 'process.detection.track_before_detect.fractional_delay' &&
@@ -1135,7 +1135,8 @@ function updateProcessingControlAvailability(root = document.getElementById('con
   });
   root.querySelectorAll('[data-path="process.surveillance_fusion.mode"] option').forEach(option => {
     disable(option, option.value === 'noise_whitened_beam_bank' ? !available.residentArray :
-      option.value === 'coherent_beam_bank' ? !available.coherentFusion : false,
+      option.value === 'coherent_beam_bank' ? !available.coherentFusion :
+      option.value === 'lcmv_beam_bank' ? (!available.coherentFusion || activeConfig.process?.performance?.acceleration === 'gpu-resident') : false,
       !available.coherentLanes ? available.laneReason : available.topology.spatialProcessing.reason || available.reason);
   });
   root.querySelectorAll('[data-path="process.detection.track_before_detect.phase_coherent_policy"] option').forEach(option => {
@@ -1175,12 +1176,18 @@ function syncProcessControlsInDom(root = document.getElementById('config-fields'
     if (checkbox) { checkbox.checked = Boolean(val); return; }
     const select = item.querySelector('select');
     if (select) {
+      if (path === 'process.clutter.enable') { select.value = configProfiles.clutterAlgorithm(activeConfig); return; }
+      if (path === 'process.clutter.followAmbiguity') { select.value = configProfiles.clutterRangeMode(activeConfig); return; }
+      if (path === 'process.performance.acceleration') { select.value = configProfiles.processingMode(activeConfig); return; }
       const auto = capabilities.fieldRules?.[path]?.type === 'autoBoolean';
       select.value = auto && typeof val === 'boolean' ? (val ? 'on' : 'off') : String(val);
       return;
     }
     const input = item.querySelector('input');
-    if (input && typeof val === 'number') input.value = String(val);
+    if (input && typeof val === 'number') {
+      const scale = capabilities.fieldRules?.[path]?.control?.scale;
+      input.value = String(scale ? Number((val / scale).toPrecision(12)) : val);
+    }
   });
   const recovery = root.querySelector('[data-processing-control="recovery-mode"]');
   if (recovery) {
@@ -1525,12 +1532,12 @@ function illuminatorListInput(value, path) {
     radius.disabled = grouping === 'explicit';
     radius.title = 'Used only for channels whose transmitter site ID is blank.';
     radius.addEventListener('input', () => setValue(['process', 'multi_illuminator',
-      'co_location_radius_m'], Number(radius.value)));
+      'co_location_radius_m'], radius.value === '' ? null : Number(radius.value)));
     radiusLabel.appendChild(radius); groupingRow.appendChild(radiusLabel);
     wrapper.appendChild(groupingRow);
     const siteSummary = document.createElement('p');
     const enabledSites = new Map();
-    items.filter(item => item.enabled === true).forEach(item => {
+    items.filter(item => item && typeof item === 'object' && item.enabled === true).forEach(item => {
       const id = String(item.transmitter?.site_id || '').trim();
       const key = id ? `site:${id}` : `unassigned:${item.id}`;
       if (!enabledSites.has(key)) enabledSites.set(key, []);
@@ -1540,9 +1547,11 @@ function illuminatorListInput(value, path) {
     siteSummary.textContent = [...enabledSites].map(([site, lanes]) =>
       `${site.startsWith('site:') ? site.slice(5) : 'Unassigned site'}: ${lanes.join(', ')}`).join(' · ') || 'No enabled channels';
     wrapper.appendChild(siteSummary);
-    items.forEach((item, index) => {
+    items.forEach((rawItem, index) => {
+      const item = rawItem && typeof rawItem === 'object' && !Array.isArray(rawItem) ? rawItem : {};
       const card = document.createElement('fieldset');
       card.className = 'illuminator-card';
+      card.dataset.illuminatorIndex = String(index);
       const legend = document.createElement('legend');
       legend.textContent = item.id || `Illuminator ${index + 1}`;
       card.appendChild(legend);
@@ -1563,7 +1572,11 @@ function illuminatorListInput(value, path) {
         input.value = key.split('.').reduce((target, part) => target?.[part], item) ?? '';
         input.addEventListener('input', () => {
           const parts = key.split('.'); let target = item;
-          parts.slice(0, -1).forEach(part => { target[part] ||= {}; target = target[part]; });
+          parts.slice(0, -1).forEach(part => {
+            if (!target[part] || typeof target[part] !== 'object' || Array.isArray(target[part]))
+              target[part] = {};
+            target = target[part];
+          });
           if (optional && input.value === '') {
             delete target[parts.at(-1)];
             if (parts.length === 2 && Object.keys(target).length === 0) delete item[parts[0]];
@@ -2685,17 +2698,35 @@ function humanizeError(message) {
 
 function displayValidationNotices() {
   document.querySelectorAll('.config-advice').forEach(note => note.remove());
+  const openAncestors = element => {
+    let ancestor = element?.parentElement;
+    while (ancestor) {
+      if (ancestor.tagName === 'DETAILS') ancestor.open = true;
+      ancestor = ancestor.parentElement;
+    }
+  };
   for (const notice of validationNotices) {
-    const field = Array.from(document.querySelectorAll('.config-field'))
+    const laneMatch = /^process\.multi_illuminator\.illuminators\[(\d+)\]\.(.+)$/.exec(notice.field || '');
+    const laneTarget = laneMatch
+      ? document.querySelector(`.illuminator-card[data-illuminator-index="${laneMatch[1]}"] [data-lane-field="${laneMatch[2]}"]`)?.closest('label')
+      : null;
+    const field = laneTarget || Array.from(document.querySelectorAll('.config-field'))
       .find(element => element.dataset.path === notice.field);
     const group = Array.from(document.querySelectorAll('[data-config-group]'))
       .find(element => element.dataset.configGroup === notice.field);
-    if (!field && !group) continue;
     const note = document.createElement('small');
     note.className = 'config-advice';
     note.textContent = notice.message;
-    if (field) field.appendChild(note);
-    else group.querySelector('.config-fields').prepend(note);
+    if (field) {
+      field.appendChild(note);
+      openAncestors(field);
+    } else if (group) {
+      (group.querySelector('.config-fields') || group).prepend(note);
+      openAncestors(group);
+    } else {
+      const host = document.getElementById('config-status') || document.getElementById('config-fields');
+      if (host) host.appendChild(note);
+    }
   }
 }
 
@@ -3298,8 +3329,9 @@ function renderEditor() {
     panel.setAttribute('role', 'tabpanel');
     panel.setAttribute('aria-label', title);
     panel.className = 'config-tab-panel';
-    if (key === 'process' && activeConfig.display)
-      panel.appendChild(group('display', activeConfig.display, [], false));
+    if (key === 'process')
+      panel.appendChild(group('display', activeConfig.display && typeof activeConfig.display === 'object' &&
+        !Array.isArray(activeConfig.display) ? activeConfig.display : {max_hold_decay_db_per_second: 1}, [], false));
     const receiverType = activeConfig.capture?.device?.type;
     if (key === 'array') { /* The visual editor is moved here after capture renders. */ }
     else if (key === 'location') panel.appendChild(renderSiteSettings());

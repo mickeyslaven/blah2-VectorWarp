@@ -234,10 +234,6 @@ function readConfig(filename, {requiredPlanFile} = {}) {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
       throw new Error('The YAML root must contain configuration sections.');
     stripLegacyNoOps(parsed);
-    // Preserve bounded recorder collection defaults from released configs.
-    const bearing = parsed.process?.bearing;
-    if (bearing?.manifold_recorder && bearing.manifold_recorder.enabled === undefined)
-      bearing.manifold_recorder.enabled = 'auto';
     // Detect cycles/aliases before recursive form rendering and validation.
     let nodes = 0;
     const visit = (value, parents = new Set(), depth = 0) => {
@@ -260,11 +256,47 @@ function readConfig(filename, {requiredPlanFile} = {}) {
     delete defaults.process.delay_reference_sample_rate_hz;
   // Reading is not an upgrade: match native omission semantics until an
   // explicit, receipted migration is durably applied.
-  if (parsed?.process?.clutter && parsed.process.clutter.followAmbiguity === undefined)
-    defaults.process.clutter.followAmbiguity = false;
-  if (parsed?.process?.clutter && parsed.process.clutter.sliding_eca?.enable === undefined &&
-      defaults.process.clutter.sliding_eca)
-    defaults.process.clutter.sliding_eca.enable = false;
+  if (parsed) {
+    if (parsed.process?.clutter && parsed.process.clutter.followAmbiguity === undefined)
+      defaults.process.clutter.followAmbiguity = false;
+    if (parsed.process?.clutter && parsed.process.clutter.sliding_eca?.enable === undefined &&
+        defaults.process.clutter.sliding_eca)
+      defaults.process.clutter.sliding_eca.enable = false;
+    if (parsed.process?.bearing?.manifold_recorder?.enabled === undefined &&
+        defaults.process.bearing?.manifold_recorder)
+      defaults.process.bearing.manifold_recorder.enabled = 'off';
+    if (parsed.process?.performance?.surveillance_workers === undefined && defaults.process.performance)
+      defaults.process.performance.surveillance_workers = 1;
+    if (parsed.process?.performance?.fft_threads === undefined && defaults.process.performance)
+      defaults.process.performance.fft_threads = 1;
+    if (parsed.save?.retention?.maximum_age_days === undefined && defaults.save?.retention)
+      defaults.save.retention.maximum_age_days = 0;
+    if (parsed.save?.retention?.maximum_total_gb === undefined && defaults.save?.retention)
+      defaults.save.retention.maximum_total_gb = 0;
+    if (parsed.truth?.adsb?.exchange_poll_interval === undefined && defaults.truth?.adsb) {
+      const poll = Number(parsed.truth?.adsb?.poll_interval);
+      defaults.truth.adsb.exchange_poll_interval = Math.min(60, Number.isFinite(poll) && poll > 2 ? poll : 2);
+    }
+    if (parsed.truth?.remote_id?.smoothing_window === undefined && defaults.truth?.remote_id)
+      defaults.truth.remote_id.smoothing_window = 10;
+    if (parsed.truth?.remote_id?.max_position_age === undefined && defaults.truth?.remote_id)
+      defaults.truth.remote_id.max_position_age = 30;
+    if (defaults.network?.ports) {
+      const parsedPorts = parsed.network?.ports || {};
+      const manifoldOn = parsed.process?.bearing?.manifold_recorder?.enabled;
+      if (parsedPorts.bearing === undefined && parsed.process?.bearing?.enable !== true)
+        delete defaults.network.ports.bearing;
+      if (parsedPorts.manifold === undefined &&
+          !(manifoldOn === true || manifoldOn === 'on' || manifoldOn === 'auto'))
+        delete defaults.network.ports.manifold;
+      if (parsedPorts.illuminator === undefined && parsed.process?.multi_illuminator?.enabled !== true)
+        delete defaults.network.ports.illuminator;
+      if (parsedPorts.causal_funnel === undefined &&
+          parsed.process?.evidence?.causal_funnel?.enabled !== true &&
+          parsed.process?.evidence?.causal_funnel?.api_ingest_enabled !== true)
+        delete defaults.network.ports.causal_funnel;
+    }
+  }
   if (parsed?.process?.tracker) {
     const trackerDefaults = trackingProfiles[parsed.process.tracker.profile ?? 'balanced'] || trackingProfiles.balanced;
     if (parsed.process.tracker.profile === undefined) delete defaults.process.tracker.profile;
@@ -282,12 +314,16 @@ function readConfig(filename, {requiredPlanFile} = {}) {
     defaults.capture.device = profile.device;
     defaults.capture.fs = profile.sampleRate;
     if (profile.process) {
-      Object.assign(defaults.process, profile.process);
+      Object.assign(defaults.process, JSON.parse(JSON.stringify(profile.process)));
       defaults.process.performance.acceleration = 'auto';
       // Missing optional fields must use processor defaults, not the more
       // aggressive new-device preset (which opts into array synthesis).
       defaults.process.performance.surveillance_workers = 1;
       defaults.process.performance.fft_threads = 1;
+      if (parsed.process?.surveillance_fusion &&
+          parsed.process.surveillance_fusion.effective_beam_trials === undefined &&
+          defaults.process.surveillance_fusion)
+        delete defaults.process.surveillance_fusion.effective_beam_trials;
     }
     if (profile.type === 'Kraken') {
       // Missing gain policy meant fixed tuner gains, not a fresh-install probe.
@@ -320,7 +356,7 @@ function readConfig(filename, {requiredPlanFile} = {}) {
   }
   const suppliedDefaults = [];
   const acceptsUnionType = (base, current, prefix) => {
-    const type = FIELD_RULES[prefix]?.type;
+    const type = Object.hasOwn(FIELD_RULES, prefix) ? FIELD_RULES[prefix]?.type : undefined;
     // The form has two deliberately polymorphic settings.  Their profile
     // defaults select only one member of the valid union, so comparing to the
     // default's JavaScript type would discard a valid persisted alternative.
@@ -330,7 +366,7 @@ function readConfig(filename, {requiredPlanFile} = {}) {
       ['auto', 'on', 'off'].includes(current);
     return false;
   };
-  const optionalDefault = (value, prefix) => FIELD_RULES[prefix]?.optional ||
+  const optionalDefault = (value, prefix) => (Object.hasOwn(FIELD_RULES, prefix) && FIELD_RULES[prefix]?.optional) ||
     (value && typeof value === 'object' && !Array.isArray(value) &&
       Object.entries(value).every(([key, child]) => optionalDefault(child, `${prefix}.${key}`)));
   const merge = (base, current, prefix = '') => {
@@ -622,7 +658,66 @@ function saveConfig(filename, candidate, expectedRevision) {
   return readConfig(filename);
 }
 
-module.exports = {readConfig, writable, saveConfig, setupDefaults, configurationForReceiver,
+function saveDisplayOnly(filename, display, expectedRevision) {
+  if (!display || typeof display !== 'object' || Array.isArray(display)) {
+    const error = new Error('display must be an object');
+    error.status = 422;
+    throw error;
+  }
+  const cleanDisplay = {};
+  for (const [key, value] of Object.entries(display)) {
+    if (key !== 'max_hold_decay_db_per_second') {
+      const error = new Error(`display.${key} is not a supported display setting`);
+      error.status = 422;
+      throw error;
+    }
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 20) {
+      const error = new Error('display.max_hold_decay_db_per_second must be between 0 and 20');
+      error.status = 422;
+      throw error;
+    }
+    cleanDisplay[key] = value;
+  }
+  let rawText;
+  try {
+    if (fs.statSync(filename).size > 262144) throw Object.assign(new Error('Configuration exceeds 256 KiB.'), {status: 422});
+    rawText = fs.readFileSync(filename, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') {
+      const conflict = new Error('The config file changed or does not exist. Reload settings before saving.');
+      conflict.status = 409;
+      throw conflict;
+    }
+    throw error;
+  }
+  const actualRevision = revisionOf(rawText);
+  if (expectedRevision !== actualRevision) {
+    const error = new Error('The config file changed. Reload settings before saving; your edits have not been written.');
+    error.status = 409;
+    throw error;
+  }
+  let target;
+  try {
+    target = yaml.load(rawText, {schema: yaml.JSON_SCHEMA});
+  } catch (error) {
+    const bad = new Error(`Configuration could not be read: ${error.message}`);
+    bad.status = 422;
+    throw bad;
+  }
+  if (!target || typeof target !== 'object' || Array.isArray(target)) {
+    const bad = new Error('The YAML root must contain configuration sections.');
+    bad.status = 422;
+    throw bad;
+  }
+  target.display = cleanDisplay;
+  const history = migrationHistory(filename);
+  if (history.pending?.configRevision === actualRevision)
+    writeMigrationHistory(filename, appliedMigrationHistory(history, actualRevision));
+  writeConfigAtomically(filename, target);
+  return readConfig(filename);
+}
+
+module.exports = {readConfig, writable, saveConfig, saveDisplayOnly, setupDefaults, configurationForReceiver,
   migrateKnownDefaults, preserveConfigBytesDuringUpgrade, stripLegacyNoOps, checkRadarPlan,
   readConfigMigrations};
 

@@ -240,7 +240,7 @@ function effectiveRadarPlan(config) {
   const replay = capture.replay?.state === true ? capture.replay : {};
   const topology = processingCapabilities(config);
   const multi = p.multi_illuminator?.enabled === true;
-  const lanes = multi ? (p.multi_illuminator.illuminators || []).filter(lane => lane.enabled === true) :
+  const lanes = multi ? (p.multi_illuminator.illuminators || []).filter(lane => lane && typeof lane === 'object' && lane.enabled === true) :
     [{id: 'primary', output_sample_rate_hz: replay.sample_rate_hz ?? capture.fs,
       frequency_hz: replay.frequency_hz ?? capture.fc}];
   if (!lanes.length) throw new Error('Radar plan has no enabled lanes');
@@ -632,7 +632,7 @@ function validateConfig(config, baseline = null, options = {}) {
     // Former external converter address: ignored during migration and never
     // emitted by the in-process VectorWarp converter.
     if (key === 'truth.adsb.adsb2dd') return;
-    if (RETIRED_FIXED_SETTINGS[key]) {
+    if (Object.hasOwn(RETIRED_FIXED_SETTINGS, key)) {
       if (!RETIRED_FIXED_SETTINGS[key](value))
         errors.push(`${key} is retired and its requested alternative is unsupported`);
       return;
@@ -642,7 +642,7 @@ function validateConfig(config, baseline = null, options = {}) {
       if (error) errors.push(error);
       return;
     }
-    const rule = FIELD_RULES[key];
+    const rule = Object.hasOwn(FIELD_RULES, key) ? FIELD_RULES[key] : undefined;
     const previous = keys.reduce((item, name) => item?.[name], baseline);
     if (rule && rule.type === 'serial' && !(typeof value === 'string' || Array.isArray(value)))
       errors.push(`${key} must be a string or array`);
@@ -771,6 +771,10 @@ function validateConfig(config, baseline = null, options = {}) {
     if (Number.isFinite(aircraftClips.pre_seconds) && Number.isFinite(aircraftClips.post_seconds) &&
         aircraftClips.pre_seconds + aircraftClips.post_seconds > 10)
       errors.push('capture.aircraft_clips pre_seconds plus post_seconds cannot exceed 10 seconds');
+    if (aircraftClips.enabled === true && replay.state !== true &&
+        Number.isFinite(aircraftClips.pre_seconds) && Number.isFinite(aircraftClips.post_seconds) &&
+        aircraftClips.pre_seconds + aircraftClips.post_seconds <= 0)
+      errors.push('capture.aircraft_clips pre_seconds plus post_seconds must be positive when enabled');
     if (Number.isFinite(aircraftClips.minimum_slant_range_km) &&
         Number.isFinite(aircraftClips.maximum_slant_range_km) &&
         aircraftClips.minimum_slant_range_km > aircraftClips.maximum_slant_range_km)
@@ -1010,7 +1014,8 @@ function validateConfig(config, baseline = null, options = {}) {
   } else if (device.type === 'NetworkIQ') {
     const {error} = networkIqEndpoint(device.endpoint, ports);
     if (error) errors.push('capture.device.endpoint ' + error);
-    if (!Number.isInteger(capture.fs) || capture.fs < 100000 || capture.fs > 61440000) errors.push('Network IQ sample rate must be 100000–61440000 Hz per channel');
+    if (replay.state !== true && (!Number.isInteger(capture.fs) || capture.fs < 100000 || capture.fs > 61440000))
+      errors.push('Network IQ sample rate must be 100000–61440000 Hz per channel');
   } else if (device.type === 'Usrp') {
     string(device.address, 'capture.device.address');
     if (typeof device.address === 'string' && device.address.trim()) {
@@ -1106,10 +1111,14 @@ function validateConfig(config, baseline = null, options = {}) {
     else device.gainReduction.forEach((value, index) =>
       number(value, `capture.device.gainReduction[${index}]`,
         {integer: true, min: 20, max: 59}));
-    const lnaBand = FIELD_RULES['capture.device.lnaState'].frequencyBands
-      .find(band => capture.fc < band.belowHz);
-    number(device.lnaState, 'capture.device.lnaState',
-      {integer: true, min: 0, max: lnaBand?.max ?? 8});
+    if (replay.state !== true) {
+      const lnaBand = FIELD_RULES['capture.device.lnaState'].frequencyBands
+        .find(band => capture.fc < band.belowHz);
+      number(device.lnaState, 'capture.device.lnaState',
+        {integer: true, min: 0, max: lnaBand?.max ?? 8});
+    } else {
+      number(device.lnaState, 'capture.device.lnaState', {integer: true, min: 0, max: 9});
+    }
     boolean(device.dabNotch, 'capture.device.dabNotch');
     boolean(device.rfNotch, 'capture.device.rfNotch');
   }
@@ -1683,6 +1692,13 @@ function validateConfig(config, baseline = null, options = {}) {
         errors.push('process.tracker.gpu_capacity is required for gpu-resident tracking');
       if (!clutter.enable || !residentReferenceCompatible(capabilities))
         errors.push('gpu-resident requires clutter and a valid array or dedicated-reference capture topology');
+      if (clutter.ofdm_reference?.enable === true) {
+        const fftSize = clutter.ofdm_reference.block_fft_size ?? 8192;
+        if (Number.isInteger(fftSize) && (fftSize < 1024 || fftSize > 16384))
+          errors.push('process.clutter.ofdm_reference.block_fft_size must be in [1024, 16384] for gpu-resident');
+        if (capabilities.referenceMode === 'array_eigenbeam')
+          errors.push('process.clutter.ofdm_reference.enable: gpu-resident OFDM conditioning requires a dedicated reference channel');
+      }
     }
     if (stationaryClutter?.enable && tracker.enable !== true)
       errors.push('persistent stationary-clutter initiation filtering requires enabled tracking');
@@ -1730,6 +1746,14 @@ function validateConfig(config, baseline = null, options = {}) {
       if (fusion.mode === 'noncoherent' && Number.isFinite(configuredBeams) &&
           fusion.effective_beam_trials !== configuredBeams)
         errors.push('noncoherent fusion does not support reduced effective beam trials');
+    }
+    if (fusion.direct_path_null_db !== undefined && fusion.mode === 'noncoherent' &&
+        Number.isFinite(fusion.direct_path_null_db) && fusion.direct_path_null_db > 0)
+      errors.push('process.surveillance_fusion.direct_path_null_db requires coherent surveillance fusion');
+    if (fusion.mode === 'lcmv_beam_bank') {
+      const g = fusion.guard_radius ?? 2, tr = fusion.training_radius ?? 5;
+      if (Number.isInteger(g) && Number.isInteger(tr) && tr <= g)
+        errors.push('process.surveillance_fusion.training_radius must exceed guard_radius');
     }
     if (fusion.manifold_file !== undefined &&
         (typeof fusion.manifold_file !== 'string' || !fusion.manifold_file.trim()))
@@ -1803,10 +1827,11 @@ function validateConfig(config, baseline = null, options = {}) {
     if (!trackBeforeDetect?.enable && detection.integration_cpis === 2)
       errors.push('Two-CPI beam compatibility history is unsupported; select four/eight-CPI temporal integration or disable the explicit beam gate');
     const fusion = processConfig.surveillance_fusion;
+    const fusionBeams = fusion?.beams ?? 12;
     if (!tracker.enable || !fusion || fusion.mode === 'noncoherent')
       errors.push('tracker beam_tolerance requires coherent tracking');
-    else if (Number.isFinite(fusion.beams) &&
-        tracker.beam_tolerance > Math.floor(fusion.beams / 2))
+    else if (Number.isFinite(fusionBeams) &&
+        tracker.beam_tolerance > Math.floor(fusionBeams / 2))
       errors.push('tracker beam_tolerance cannot exceed half the beam count');
     if (!residentMode ||
         !((detection.integration_cpis ?? 1) > 1 || trackBeforeDetect?.enable))
@@ -1839,9 +1864,10 @@ function validateConfig(config, baseline = null, options = {}) {
         (typeof bearing.manifold_file !== 'string' || !bearing.manifold_file.trim()))
       errors.push('process.bearing.manifold_file must be a non-empty path');
     if (bearing.channel_mapping !== undefined && (!Array.isArray(bearing.channel_mapping) ||
-        bearing.channel_mapping.some(value => !Number.isInteger(value) || value < 0 || value > 7) ||
+        bearing.channel_mapping.some(value => !Number.isInteger(value) || value < 0 ||
+          value >= (processingDevice.surveillance_channels?.length || 8)) ||
         new Set(bearing.channel_mapping).size !== bearing.channel_mapping.length))
-      errors.push('process.bearing.channel_mapping must be a unique array of channel indices');
+      errors.push('process.bearing.channel_mapping must be a unique array of surveillance channel indices');
     if (bearing.manifold_recorder !== undefined) {
       const recorder = requireObject(bearing.manifold_recorder,
         'process.bearing.manifold_recorder');
@@ -1881,17 +1907,17 @@ function validateConfig(config, baseline = null, options = {}) {
       if (!trackBeforeDetect?.enable || ![4, 8].includes(trackBeforeDetect.max_cpis ?? 8))
         errors.push('Bearing output requires enabled four/eight-CPI track-before-detect candidate maps');
       const fusion = processConfig.surveillance_fusion;
-      if (!tracker.enable || !fusion || fusion.mode === 'noncoherent' ||
+      if (!tracker.enable || !fusion || fusion.mode === 'noncoherent' || fusion.mode === 'lcmv_beam_bank' ||
           !residentMode)
         errors.push('bearing output requires GPU-resident coherent tracking');
       if (!Number.isInteger(ports.bearing) || ports.bearing < 1 || ports.bearing > 65535)
         errors.push('network.ports.bearing is required when bearing output is enabled');
-      const beams = processConfig.surveillance_fusion?.beams;
+      const beams = processConfig.surveillance_fusion?.beams ?? 12;
       if (bearing.scan_beams !== undefined && Number.isInteger(beams) &&
           (bearing.scan_beams < beams || bearing.scan_beams % beams !== 0))
         errors.push('process.bearing.scan_beams must be a multiple of the surveillance beam count');
-      if (bearing.guard_radius !== undefined && bearing.training_radius !== undefined &&
-          bearing.training_radius <= bearing.guard_radius)
+      const bGuard = bearing.guard_radius ?? 1, bTrain = bearing.training_radius ?? 3;
+      if (Number.isInteger(bGuard) && Number.isInteger(bTrain) && bTrain <= bGuard)
         errors.push('process.bearing.training_radius must exceed guard_radius');
       if (bearing.channel_mapping !== undefined &&
           bearing.channel_mapping.length !== processingDevice.surveillance_channels?.length)
@@ -1975,12 +2001,19 @@ function validateConfig(config, baseline = null, options = {}) {
       if (portValues.filter(port => port === value).length > 1)
         errors.push(`network.ports.${name}: network ports must be unique`);
     });
+  const validForwardHost = (host, key) => {
+    string(host, key);
+    if (typeof host === 'string' && host.length > 0 &&
+        (host !== host.trim() || (!net.isIP(host) &&
+          !/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/.test(host))))
+      errors.push(`${key} must be an IP address or hostname`);
+  };
   if (trackerForward) {
     boolean(trackerForward.enabled, 'network.tracker_forward.enabled');
     // A disabled live-site feed has no endpoint to validate or reconnect to.
     // Keep endpoint validation for every configuration that could open a socket.
     if (trackerForward.enabled === true) {
-      string(trackerForward.host, 'network.tracker_forward.host');
+      validForwardHost(trackerForward.host, 'network.tracker_forward.host');
       number(trackerForward.port, 'network.tracker_forward.port');
     }
     if (trackerForward.annotate_adsb !== undefined)
@@ -1990,7 +2023,7 @@ function validateConfig(config, baseline = null, options = {}) {
     boolean(unassistedTrackerForward.enabled,
       'network.tracker_forward.unassisted.enabled');
     if (unassistedTrackerForward.enabled === true) {
-      string(unassistedTrackerForward.host,
+      validForwardHost(unassistedTrackerForward.host,
         'network.tracker_forward.unassisted.host');
       number(unassistedTrackerForward.port, 'network.tracker_forward.unassisted.port');
     }
