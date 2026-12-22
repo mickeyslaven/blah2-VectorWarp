@@ -1287,6 +1287,44 @@ struct RadarBank::Context
       inputProcessing.pilotQualityMs += elapsedMs(qualityStart);
     }
 
+    const auto mergeEcaMetrics = [](clutter::SlidingEcaMetrics& agg,
+                                    const clutter::SlidingEcaMetrics& m,
+                                    std::vector<double>& tapMedians,
+                                    double& preLinSum, double& postLinSum,
+                                    double& elapsedSum, std::size_t& chCount) {
+      if (chCount == 0) agg = m;
+      else {
+        agg.minTapNorm = std::min(agg.minTapNorm, m.minTapNorm);
+        agg.maxTapNorm = std::max(agg.maxTapNorm, m.maxTapNorm);
+      }
+      tapMedians.push_back(m.medianTapNorm);
+      preLinSum += m.preMeanPower;
+      postLinSum += m.postMeanPower;
+      elapsedSum += m.elapsedMs;
+      ++chCount;
+    };
+    const auto finalizeEcaMetrics = [](clutter::SlidingEcaMetrics& agg,
+                                       std::vector<double>& tapMedians,
+                                       double preLinSum, double postLinSum,
+                                       double elapsedSum, std::size_t chCount) {
+      if (chCount <= 1) return;
+      std::sort(tapMedians.begin(), tapMedians.end());
+      agg.medianTapNorm = tapMedians[tapMedians.size() / 2u];
+      agg.elapsedMs = elapsedSum;
+      const double preMean = preLinSum / double(chCount);
+      const double postMean = std::max(0.0, postLinSum) / double(chCount);
+      agg.preMeanPower = preMean;
+      agg.postMeanPower = postMean;
+      if (std::isfinite(preMean) && preMean > 1e-30 && std::isfinite(postMean)) {
+        agg.prePowerDb = 10.0 * std::log10(preMean);
+        agg.postPowerDb = 10.0 * std::log10(std::max(1e-30, postMean));
+        agg.reductionDb = std::min(120.0, 10.0 * std::log10(preMean / std::max(postMean, preMean * 1e-12)));
+      } else {
+        agg.prePowerDb = 0.0;
+        agg.postPowerDb = 0.0;
+        agg.reductionDb = 0.0;
+      }
+    };
     auto* exec = &stages->executor();
     if (!cpi.isDouble && (directFloatBorrowed || residentFrontend)) {
       const auto ecaStart = CostClock::now();
@@ -1307,6 +1345,10 @@ struct RadarBank::Context
 
       auto cleaned = std::make_shared<std::vector<std::vector<std::complex<float>>>>(ownedChannels.size());
       clutter::SlidingEcaMetrics aggMetrics{};
+      std::vector<double> tapMedians;
+      tapMedians.reserve(config.surveillanceChannels.size());
+      double preLinSum = 0.0, postLinSum = 0.0, elapsedSum = 0.0;
+      std::size_t chCount = 0;
       for (const uint32_t survCh : config.surveillanceChannels) {
         (*cleaned)[survCh].resize(samples);
         const auto* leftSurv = leftCount ? leftHistoryFloat[survCh].data() : nullptr;
@@ -1321,12 +1363,14 @@ struct RadarBank::Context
             rightSurv = rightSurvTmp.data();
           }
         }
-        aggMetrics = slidingEca->cancel(
+        mergeEcaMetrics(aggMetrics, slidingEca->cancel(
           leftRef, leftCount, cpi.floatChannels[refCh].data(),
           rightRef, rightRef ? effRight : 0,
           leftSurv, cpi.floatChannels[survCh].data(), rightSurv,
-          (*cleaned)[survCh].data(), exec);
+          (*cleaned)[survCh].data(), exec),
+          tapMedians, preLinSum, postLinSum, elapsedSum, chCount);
       }
+      finalizeEcaMetrics(aggMetrics, tapMedians, preLinSum, postLinSum, elapsedSum, chCount);
       inputProcessing.slidingEcaMs += elapsedMs(ecaStart);
       lastSlidingEcaMetrics = aggMetrics;
 
@@ -1408,6 +1452,10 @@ struct RadarBank::Context
       std::copy(cpiDouble[refCh].begin(), cpiDouble[refCh].end(), refDest.begin());
     }
     clutter::SlidingEcaMetrics aggMetrics{};
+    std::vector<double> tapMedians;
+    tapMedians.reserve(config.surveillanceChannels.size());
+    double preLinSum = 0.0, postLinSum = 0.0, elapsedSum = 0.0;
+    std::size_t chCount = 0;
     for (const uint32_t survCh : config.surveillanceChannels) {
       auto& survDest = ownedChannels[survCh]->resize_contiguous_for_write(samples);
       const auto* leftRefPtr = leftCount ? (*leftSource)[refCh].data() : nullptr;
@@ -1423,12 +1471,14 @@ struct RadarBank::Context
           rightSurv = rightSurvTmp.data();
         }
       }
-      aggMetrics = slidingEca->cancel(
+      mergeEcaMetrics(aggMetrics, slidingEca->cancel(
         leftRefPtr, leftCount, cpiDouble[refCh].data(),
         rightRef, rightRef ? effRight : 0,
         leftSurvPtr, cpiDouble[survCh].data(), rightSurv,
-        survDest.data(), exec);
+        survDest.data(), exec),
+        tapMedians, preLinSum, postLinSum, elapsedSum, chCount);
     }
+    finalizeEcaMetrics(aggMetrics, tapMedians, preLinSum, postLinSum, elapsedSum, chCount);
     // Copy any remaining non-reference, non-surveillance channels unchanged.
     for (std::size_t ch = 0; ch < ownedChannels.size(); ++ch) {
       if (ch == refCh) continue;

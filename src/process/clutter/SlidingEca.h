@@ -152,6 +152,8 @@ struct SlidingEcaMetrics {
   double minTapNorm = 0;
   double medianTapNorm = 0;
   double maxTapNorm = 0;
+  double preMeanPower = 0;
+  double postMeanPower = 0;
   double prePowerDb = 0;
   double postPowerDb = 0;
   double reductionDb = 0;

@@ -32805,6 +32805,370 @@
           3388
         ]
       }
+    },
+    {
+      "owner": "Carbon 4-shard full settings audit, clutter/ECA selector & permanent regression gates, 2026-12-22",
+      "purpose": "Add explicit Off / ECA / Sliding ECA selector, fix omission-semantics mismatches across sliding_eca, manifold_recorder, save.retention, effective_beam_trials, performance workers, optional network ports, and truth intervals, preserve raw YAML on display-only saves with TOCTOU-free revision verification, fix syncProcessControlsInDom scaling and composite-select blanking, harden prototype/malformed-draft validation and C++ parity, fix notice routing and HackRF/aircraft_clips startup crashes, and add permanent API/DOM invariant regression suites.",
+      "rejected_reuse": "Shared slidingEcaCfarAdvice and single-read saveDisplayOnly avoid duplicating lane-scaling and raw-YAML display patching; permanent omission and DOM invariant tests are wired directly into npm test and npm run test:dom.",
+      "cleanup_plan": "Keep exact ceilings and permanent omission/DOM invariant regression suites enforcing zero silent-enable or dropped-control regressions.",
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          2539684,
+          2542667
+        ],
+        "context_characters:build-release/contracts": [
+          503362,
+          508915
+        ],
+        "context_characters:configuration-data": [
+          20007,
+          20008
+        ],
+        "context_characters:configuration-policy": [
+          287637,
+          302867
+        ],
+        "context_characters:configuration-policy/contracts": [
+          161361,
+          161698
+        ],
+        "context_characters:evidence-api": [
+          409304,
+          409642
+        ],
+        "context_characters:evidence-api/contracts": [
+          188613,
+          194369
+        ],
+        "context_characters:ingress-hackrf": [
+          32823,
+          33060
+        ],
+        "context_characters:installation/contracts": [
+          302676,
+          306908
+        ],
+        "context_characters:native-ambiguity/contracts": [
+          1357834,
+          1357889
+        ],
+        "context_characters:native-clutter": [
+          140249,
+          140466
+        ],
+        "context_characters:native-pipeline": [
+          444628,
+          447211
+        ],
+        "context_characters:native-pipeline/contracts": [
+          1181166,
+          1181221
+        ],
+        "context_characters:operational-tools/contracts": [
+          1232116,
+          1233812
+        ],
+        "context_characters:production": [
+          12778408,
+          12805817
+        ],
+        "context_characters:qualified-private-gpu/contracts": [
+          411176,
+          411231
+        ],
+        "context_characters:receiver-control-api/contracts": [
+          49564,
+          54386
+        ],
+        "context_characters:recording-api/contracts": [
+          60422,
+          65244
+        ],
+        "context_characters:replay-evidence-tools/contracts": [
+          331639,
+          335325
+        ],
+        "context_characters:runtime-api": [
+          870772,
+          871502
+        ],
+        "context_characters:runtime-api/contracts": [
+          1322318,
+          1336828
+        ],
+        "context_characters:ui-presentation": [
+          377796,
+          378332
+        ],
+        "context_characters:ui-presentation/contracts": [
+          863299,
+          876591
+        ],
+        "context_characters:ui-settings": [
+          370128,
+          377664
+        ],
+        "context_characters:ui-settings/contracts": [
+          64450,
+          70206
+        ],
+        "context_characters:ui-shared/contracts": [
+          30784,
+          36540
+        ],
+        "context_lines:build-integration/contracts": [
+          51519,
+          51579
+        ],
+        "context_lines:build-release/contracts": [
+          10275,
+          10380
+        ],
+        "context_lines:configuration-policy": [
+          4103,
+          4368
+        ],
+        "context_lines:configuration-policy/contracts": [
+          2800,
+          2804
+        ],
+        "context_lines:evidence-api": [
+          7509,
+          7513
+        ],
+        "context_lines:evidence-api/contracts": [
+          3343,
+          3457
+        ],
+        "context_lines:ingress-hackrf": [
+          771,
+          779
+        ],
+        "context_lines:installation/contracts": [
+          5100,
+          5161
+        ],
+        "context_lines:native-ambiguity/contracts": [
+          24635,
+          24637
+        ],
+        "context_lines:native-clutter": [
+          3379,
+          3383
+        ],
+        "context_lines:native-pipeline": [
+          8443,
+          8493
+        ],
+        "context_lines:native-pipeline/contracts": [
+          24464,
+          24466
+        ],
+        "context_lines:operational-tools/contracts": [
+          22409,
+          22415
+        ],
+        "context_lines:production": [
+          243994,
+          244470
+        ],
+        "context_lines:qualified-private-gpu/contracts": [
+          8541,
+          8543
+        ],
+        "context_lines:receiver-control-api/contracts": [
+          852,
+          950
+        ],
+        "context_lines:recording-api/contracts": [
+          1002,
+          1100
+        ],
+        "context_lines:replay-evidence-tools/contracts": [
+          6041,
+          6095
+        ],
+        "context_lines:runtime-api": [
+          16277,
+          16284
+        ],
+        "context_lines:runtime-api/contracts": [
+          23479,
+          23749
+        ],
+        "context_lines:ui-presentation": [
+          4760,
+          4770
+        ],
+        "context_lines:ui-presentation/contracts": [
+          13688,
+          13930
+        ],
+        "context_lines:ui-settings": [
+          6152,
+          6280
+        ],
+        "context_lines:ui-settings/contracts": [
+          1078,
+          1192
+        ],
+        "context_lines:ui-shared/contracts": [
+          544,
+          658
+        ],
+        "context_tokens:build-integration/contracts": [
+          619760,
+          620457
+        ],
+        "context_tokens:build-release/contracts": [
+          120073,
+          121375
+        ],
+        "context_tokens:configuration-policy": [
+          68909,
+          72547
+        ],
+        "context_tokens:configuration-policy/contracts": [
+          40474,
+          40556
+        ],
+        "context_tokens:evidence-api": [
+          94036,
+          94118
+        ],
+        "context_tokens:evidence-api/contracts": [
+          46925,
+          48259
+        ],
+        "context_tokens:ingress-hackrf": [
+          7710,
+          7794
+        ],
+        "context_tokens:installation/contracts": [
+          70704,
+          71748
+        ],
+        "context_tokens:native-ambiguity/contracts": [
+          336823,
+          336833
+        ],
+        "context_tokens:native-clutter": [
+          37337,
+          37393
+        ],
+        "context_tokens:native-pipeline": [
+          89542,
+          90105
+        ],
+        "context_tokens:native-pipeline/contracts": [
+          291682,
+          291692
+        ],
+        "context_tokens:native-runtime": [
+          54051,
+          54055
+        ],
+        "context_tokens:operational-tools/contracts": [
+          293986,
+          294404
+        ],
+        "context_tokens:production": [
+          3204109,
+          3210620
+        ],
+        "context_tokens:qualified-private-gpu/contracts": [
+          111000,
+          111010
+        ],
+        "context_tokens:receiver-control-api/contracts": [
+          11731,
+          12859
+        ],
+        "context_tokens:recording-api/contracts": [
+          14087,
+          15215
+        ],
+        "context_tokens:replay-evidence-tools/contracts": [
+          79828,
+          80760
+        ],
+        "context_tokens:runtime-api": [
+          209409,
+          209583
+        ],
+        "context_tokens:runtime-api/contracts": [
+          317216,
+          320661
+        ],
+        "context_tokens:ui-presentation": [
+          112527,
+          112614
+        ],
+        "context_tokens:ui-presentation/contracts": [
+          227311,
+          230468
+        ],
+        "context_tokens:ui-settings": [
+          93133,
+          94956
+        ],
+        "context_tokens:ui-settings/contracts": [
+          15489,
+          16823
+        ],
+        "context_tokens:ui-shared/contracts": [
+          7363,
+          8697
+        ],
+        "lines:api": [
+          42071,
+          42233
+        ],
+        "lines:html": [
+          18448,
+          18700
+        ],
+        "lines:src": [
+          107073,
+          107135
+        ],
+        "oversized_bytes:api/config-manager.js": [
+          135881,
+          139475
+        ],
+        "oversized_bytes:api/evidence-statistics.js": [
+          196509,
+          196510
+        ],
+        "oversized_bytes:api/server.js": [
+          164026,
+          164664
+        ],
+        "oversized_bytes:html/js/config_ui.js": [
+          235894,
+          243435
+        ],
+        "oversized_bytes:src/process/pipeline/CanonicalRadar.cpp": [
+          335511,
+          338094
+        ],
+        "oversized_lines:api/config-manager.js": [
+          2167,
+          2221
+        ],
+        "oversized_lines:api/server.js": [
+          2911,
+          2918
+        ],
+        "oversized_lines:html/js/config_ui.js": [
+          4234,
+          4362
+        ],
+        "oversized_lines:src/process/pipeline/CanonicalRadar.cpp": [
+          6253,
+          6303
+        ]
+      }
     }
   ]
 }

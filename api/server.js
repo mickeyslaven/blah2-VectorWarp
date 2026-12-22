@@ -18,7 +18,7 @@ const {getDeviceProfiles, validateConfig, FIELD_RULES, publicationPolicyError,
 const {readNativeProcessingCapabilities, readGpuDriverStatus,
   enrichNativeProcessingCapabilities} =
   require('./native-processing-capabilities.js');
-const {readConfig, writable, saveConfig, migrateKnownDefaults,
+const {readConfig, writable, saveConfig, saveDisplayOnly, migrateKnownDefaults,
   preserveConfigBytesDuringUpgrade, checkRadarPlan, readConfigMigrations} = require('./config-store.js');
 const {getUpstreamStatus} = require('./upstream-status.js');
 const {installReceiverRoutes, trustedOrigins, sameReceiverOrigin} = require('./receiver-routes.js');
@@ -1553,11 +1553,14 @@ app.get('/api/system/status', async (req, res) => {
       timelineCaptureAvailable: true,
       automaticCleanup: config.save?.retention?.automatic_cleanup === true,
       lowSpacePolicy: config.save?.retention?.low_space_policy || null,
-      maximumAgeDays: Number.isSafeInteger(config.save?.retention?.maximum_age_days) ?
+      maximumAgeDays: typeof config.save?.retention?.maximum_age_days === 'number' &&
+        Number.isFinite(config.save.retention.maximum_age_days) ?
         config.save.retention.maximum_age_days : null,
-      maximumTotalGb: Number.isSafeInteger(config.save?.retention?.maximum_total_gb) ?
+      maximumTotalGb: typeof config.save?.retention?.maximum_total_gb === 'number' &&
+        Number.isFinite(config.save.retention.maximum_total_gb) ?
         config.save.retention.maximum_total_gb : null,
-      minimumFreeGb: Number.isSafeInteger(config.save?.retention?.minimum_free_gb) ?
+      minimumFreeGb: typeof config.save?.retention?.minimum_free_gb === 'number' &&
+        Number.isFinite(config.save.retention.minimum_free_gb) ?
         config.save.retention.minimum_free_gb : null,
       maximumManualSeconds: Number.isSafeInteger(
         config.save?.retention?.maximum_manual_seconds) ?
@@ -1884,7 +1887,7 @@ app.put('/api/config', async (req, res) => {
     return res.status(422).json({ok: false, errors: validation.errors});
   if (!wantsRestart && displayOnlyChange(currentDocument.config, req.body)) {
     const verifiedPredecessor = observerReceiverStateSettled(currentDocument.revision);
-    const saved = saveConfig(configFile, req.body, currentDocument.revision);
+    const saved = saveDisplayOnly(configFile, req.body.display, currentDocument.revision);
     if (verifiedPredecessor) {
       const priorReceipt = receiverSyncState.receipt || {schemaVersion: 1,
         receiverType: req.body.capture.device.type, status: 'not-required', operations: []};
@@ -1897,7 +1900,7 @@ app.put('/api/config', async (req, res) => {
         applicationVerified: true, reconciliationRequired: false};
       receiverJournal.write(receiverSyncState);
     }
-    config = saved.config;
+    config = {...config, display: saved.config.display};
     return res.json({ok: true, restarting: false, displayApplied: true,
       revision: saved.revision, config: saved.config, receiverSync: receiverSyncState.receipt,
       message: 'Display saved.'});
@@ -1915,26 +1918,29 @@ app.put('/api/config', async (req, res) => {
     receiverIndependentChange(currentDocument.config, req.body);
   const adsbChange = independentChange &&
     JSON.stringify(currentDocument.config?.truth?.adsb) !== JSON.stringify(req.body?.truth?.adsb);
-  // Site labels and Remote ID metadata are immediately API-local. ADS-B owns
-  // polling, association history and capture/evidence consumers constructed at
-  // API startup, so an ADS-B-only disk save must remain explicitly pending.
+  const remoteIdChange = independentChange &&
+    JSON.stringify(currentDocument.config?.truth?.remote_id) !== JSON.stringify(req.body?.truth?.remote_id);
+  const apiRestartNeeded = adsbChange || remoteIdChange;
+  // Site labels are immediately API-local. ADS-B and Remote ID own polling,
+  // association history and source closures constructed at API startup, so a
+  // disk-only save must remain explicitly pending until restart.
   if (!saveLater && !wantsRestart && independentChange) {
     const verifiedPredecessor = observerReceiverStateSettled(currentDocument.revision);
     const saved = saveConfig(configFile, req.body, currentDocument.revision);
-    if (adsbChange && receiverReconciliationRequired) {
+    if (apiRestartNeeded && receiverReconciliationRequired) {
       receiverSyncState = {...receiverSyncState, configRevision: saved.revision};
       receiverJournal.write(receiverSyncState);
       config = saved.config;
       upstreamCache = null;
       return res.json({ok: true, restarting: false, revision: saved.revision,
         config: saved.config, receiverSync: receiverSyncState.receipt,
-        message: 'ADS-B settings saved, but an earlier receiver transaction remains unresolved. Reconcile it before Apply; no receiver command was sent.'});
+        message: `${adsbChange ? 'ADS-B' : 'Remote ID'} settings saved, but an earlier receiver transaction remains unresolved. Reconcile it before Apply; no receiver command was sent.`});
     }
     const priorReceipt = receiverSyncState.receipt || {schemaVersion: 1,
       receiverType: req.body.capture.device.type, status: 'not-required', operations: []};
     const receipt = {...priorReceipt, configRevision: saved.revision,
       configPersisted: true, metadataOnly: true,
-      ...(adsbChange ? {receiverMutationPerformed: false,
+      ...(apiRestartNeeded ? {receiverMutationPerformed: false,
         apiRuntimeRestartRequired: true, operations: []} : {})};
     const settledState = !verifiedPredecessor ? receiverSyncState.state :
       ['synchronized', 'already-matched', 'not-required'].includes(
@@ -1950,6 +1956,7 @@ app.put('/api/config', async (req, res) => {
     return res.json({ok: true, restarting: false, revision: saved.revision,
       config: saved.config, receiverSync: receipt,
       message: adsbChange ? 'ADS-B settings saved. Restart VectorWarp processing and its API to apply them; no receiver command was sent.' :
+        remoteIdChange ? 'Remote ID settings saved. Restart VectorWarp processing and its API to apply them; no receiver command was sent.' :
         'Presentation settings saved. Live receiver and radar processing were not restarted.'});
   }
   // A diagnostic observer neither changes nor interrogates RF hardware. Do

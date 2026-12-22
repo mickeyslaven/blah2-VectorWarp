@@ -252,6 +252,10 @@ class ManifoldRecorder {
         this.options.max_file_mb > 1024) this.options.max_file_mb = 64;
     if (!Number.isInteger(this.options.max_files) || this.options.max_files < 1 ||
         this.options.max_files > 20) this.options.max_files = 4;
+    if (!finite(this.options.min_snr_db)) this.options.min_snr_db = 6;
+    if (!finite(this.options.min_elevation_deg)) this.options.min_elevation_deg = 0;
+    if (!finite(this.options.max_delay_error_km)) this.options.max_delay_error_km = 0.25;
+    if (!finite(this.options.max_doppler_error_hz)) this.options.max_doppler_error_hz = 5;
     if (!finite(this.options.max_truth_age_s)) this.options.max_truth_age_s = 3;
     if (!finite(this.options.max_elevation_deg)) this.options.max_elevation_deg = 15;
     this.adsbSource = adsbSource;

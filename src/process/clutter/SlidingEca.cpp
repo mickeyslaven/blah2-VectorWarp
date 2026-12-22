@@ -370,6 +370,8 @@ SlidingEcaMetrics runSlidingEca(
   }
   const double preMean = totalPre / double(g.cpiSamples);
   const double postMean = std::max(0.0, totalPost) / double(g.cpiSamples);
+  if (std::isfinite(preMean) && preMean > 0.0) metrics.preMeanPower = preMean;
+  if (std::isfinite(postMean) && postMean > 0.0) metrics.postMeanPower = postMean;
   if (std::isfinite(preMean) && preMean > 1e-30 && std::isfinite(postMean)) {
     metrics.prePowerDb = 10.0 * std::log10(preMean);
     metrics.postPowerDb = 10.0 * std::log10(std::max(1e-30, postMean));

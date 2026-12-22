@@ -75,7 +75,7 @@ process:
     delayMin: -10
     delayMax: 400
     sliding_eca:
-      enable: true
+      enable: false
       min_lag: -4
       max_lag: 4
       window_ms: 25

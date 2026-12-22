@@ -124,6 +124,13 @@
       clutter.delayMin = scaled(clutter.delayMin, false);
       clutter.delayMax = scaled(clutter.delayMax, true);
     }
+    if (object(clutter.sparse_eca_cd) && clutter.sparse_eca_cd.enable === true) {
+      const clampSparse = value => Math.max(-65536, Math.min(65536, value));
+      const cd = {...clutter.sparse_eca_cd};
+      cd.min_lag = clampSparse(scaled(cd.min_lag ?? 9, false));
+      cd.max_lag = clampSparse(scaled(cd.max_lag ?? 400, true));
+      clutter.sparse_eca_cd = cd;
+    }
     detection.minDelay = scaled(detection.minDelay, true);
     if (scaleNeighborhoods) {
       detection.nGuard = scaleRadius(detection.nGuard, 127, 'CFAR guard radius');
@@ -188,6 +195,10 @@
     return config;
   }
 
+  const DEFAULT_SLIDING_ECA = Object.freeze({
+    enable: false, min_lag: -4, max_lag: 4, window_ms: 25, step_ms: 2.5, diagonal_loading: 0.001
+  });
+
   function clutterMode(config) {
     const clutter = config?.process?.clutter || {};
     if (clutter.enable !== true) return 'off';
@@ -195,17 +206,97 @@
     return 'custom';
   }
 
+  function applyClutterRangeMode(config, mode) {
+    const clutter = ensure(ensure(config, 'process'), 'clutter');
+    const wasFollowing = clutter.followAmbiguity === true;
+    if (mode === 'automatic') {
+      clutter.followAmbiguity = true;
+    } else if (mode === 'custom') {
+      clutter.followAmbiguity = false;
+      const ambiguity = config.process.ambiguity || {};
+      if (wasFollowing || !Number.isInteger(clutter.delayMin))
+        clutter.delayMin = ambiguity.delayMin ?? 0;
+      if (wasFollowing || !Number.isInteger(clutter.delayMax))
+        clutter.delayMax = (ambiguity.delayMax ?? 0) + 1;
+    }
+    return config;
+  }
+
+  function clutterRangeMode(config) {
+    return config?.process?.clutter?.followAmbiguity === true ? 'automatic' : 'custom';
+  }
+
+  function clutterAlgorithm(config) {
+    const clutter = config?.process?.clutter || {};
+    if (clutter.enable !== true) return 'off';
+    return clutter.sliding_eca?.enable === true ? 'sliding_eca' : 'eca';
+  }
+
+  function applyClutterAlgorithm(config, algorithm) {
+    const clutter = ensure(ensure(config, 'process'), 'clutter');
+    if (algorithm === 'off') {
+      clutter.enable = false;
+      if (object(clutter.sliding_eca)) clutter.sliding_eca.enable = false;
+      if (object(clutter.sparse_eca_cd)) clutter.sparse_eca_cd.enable = false;
+      return config;
+    }
+    clutter.enable = true;
+    const existing = object(clutter.sliding_eca) ? clutter.sliding_eca : {};
+    clutter.sliding_eca = {...DEFAULT_SLIDING_ECA, ...existing, enable: algorithm === 'sliding_eca'};
+    return config;
+  }
+
+  function slidingEcaCfarAdvice(config) {
+    const clutter = config?.process?.clutter || {};
+    const eca = clutter.sliding_eca || {};
+    const detection = config?.process?.detection || {};
+    const maxLag = Number.isInteger(eca.max_lag) ? eca.max_lag : 4;
+    const winMs = Number(eca.window_ms ?? 25);
+    const halfHz = Number.isFinite(winMs) && winMs > 0 ? (500 / winMs).toFixed(1).replace(/\.0$/, '') : '20';
+    const nullHz = Number.isFinite(winMs) && winMs > 0 ? (1000 / winMs).toFixed(1).replace(/\.0$/, '') : '40';
+    const refRate = Number(config?.process?.delay_reference_sample_rate_hz);
+    const multi = config?.process?.multi_illuminator;
+    const lanes = multi?.enabled === true
+      ? (multi.illuminators || []).filter(lane => lane?.enabled === true && Number(lane.output_sample_rate_hz) > 0)
+        .map(lane => Number(lane.output_sample_rate_hz))
+      : [];
+    const fallbackRate = Number(config?.capture?.replay?.state === true
+      ? (config.capture.replay.sample_rate_hz ?? config.capture.fs) : config?.capture?.fs);
+    const laneRates = lanes.length ? lanes : (Number.isFinite(fallbackRate) && fallbackRate > 0 ? [fallbackRate] : []);
+    let overlaps = false, requiredRefMinDelay = null, maxLaneClean = null;
+    if (Number.isInteger(detection.minDelay) && Number.isInteger(detection.nGuard) && Number.isInteger(detection.nTrain)) {
+      const checkRate = rate => {
+        const canScale = Number.isInteger(rate) && rate > 0 && Number.isInteger(refRate) && refRate > 0;
+        let det = detection;
+        if (canScale) {
+          try {
+            det = effectiveDelayConfig(config, rate, {scaleNeighborhoods: true}).process.detection;
+          } catch {
+            return;
+          }
+        }
+        const laneClean = maxLag + det.nGuard + det.nTrain + 1;
+        const refClean = canScale ? Math.ceil(laneClean * refRate / rate) : laneClean;
+        if (maxLaneClean === null || laneClean > maxLaneClean) maxLaneClean = laneClean;
+        if (requiredRefMinDelay === null || refClean > requiredRefMinDelay) requiredRefMinDelay = refClean;
+        if (det.minDelay < laneClean) overlaps = true;
+      };
+      if (laneRates.length) laneRates.forEach(checkRate);
+      else checkRate(null);
+    }
+    return {overlaps, requiredRefMinDelay: requiredRefMinDelay ?? (maxLag + 9),
+      maxLaneClean: maxLaneClean ?? (maxLag + 9), maxLag, halfHz, nullHz};
+  }
+
   function applyClutterMode(config, mode) {
     const clutter = ensure(ensure(config, 'process'), 'clutter');
     clutter.enable = mode !== 'off';
-    if (mode === 'automatic') clutter.followAmbiguity = true;
-    if (mode === 'custom') {
-      clutter.followAmbiguity = false;
-      const ambiguity = config.process.ambiguity || {};
-      if (!Number.isInteger(clutter.delayMin)) clutter.delayMin = ambiguity.delayMin ?? 0;
-      if (!Number.isInteger(clutter.delayMax)) clutter.delayMax = (ambiguity.delayMax ?? 0) + 1;
+    if (mode === 'off') {
+      if (object(clutter.sliding_eca)) clutter.sliding_eca.enable = false;
+      if (object(clutter.sparse_eca_cd)) clutter.sparse_eca_cd.enable = false;
+      return config;
     }
-    return config;
+    return applyClutterRangeMode(config, mode);
   }
 
   function detectionSensitivity(config) {
@@ -291,11 +382,31 @@
 
   function cleanupDisabledFeatureDependents(processConfig, {replay = false} = {}) {
     if (!object(processConfig)) return processConfig;
+    const clutter = object(processConfig.clutter) ? processConfig.clutter : null;
     const detection = object(processConfig.detection) ? processConfig.detection : null;
     const tbd = detection && object(detection.track_before_detect) ? detection.track_before_detect : null;
     const tracker = object(processConfig.tracker) ? processConfig.tracker : null;
     const initiate = tracker && object(tracker.initiate) ? tracker.initiate : null;
     const bearing = object(processConfig.bearing) ? processConfig.bearing : null;
+
+    if (clutter?.enable === false) {
+      if (object(clutter.sliding_eca) && clutter.sliding_eca.enable === true)
+        clutter.sliding_eca.enable = false;
+      if (object(clutter.sparse_eca_cd) && clutter.sparse_eca_cd.enable === true)
+        clutter.sparse_eca_cd.enable = false;
+      if (object(processConfig.evidence?.causal_funnel) && processConfig.evidence.causal_funnel.enabled === true)
+        processConfig.evidence.causal_funnel.enabled = false;
+      if (bearing && bearing.enable === true) bearing.enable = false;
+      if (bearing && bearing.reference_anchor === 'fixed_site_projected')
+        bearing.reference_anchor = 'live_eigenbeam';
+      if (tracker && Object.prototype.hasOwnProperty.call(tracker, 'beam_tolerance'))
+        delete tracker.beam_tolerance;
+    }
+    if (processConfig.surveillance_fusion?.mode === 'noncoherent' && bearing) {
+      if (bearing.enable === true) bearing.enable = false;
+      if (bearing.reference_anchor === 'fixed_site_projected')
+        bearing.reference_anchor = 'live_eigenbeam';
+    }
 
     if (detection?.enable === false) {
       if (tracker && tracker.enable === true) tracker.enable = false;
@@ -335,6 +446,8 @@
           tbd.dyadic_expiry_observation === true)
         tbd.dyadic_expiry_observation = false;
     }
+    if (bearing && bearing.enable === false && bearing.reference_anchor === 'fixed_site_projected')
+      bearing.reference_anchor = 'live_eigenbeam';
     if (tracker && Object.prototype.hasOwnProperty.call(tracker, 'beam_tolerance')) {
       if (detection?.enable === false || tracker.enable === false || tbd?.enable !== true ||
           (tbd.max_cpis !== undefined && ![4, 8].includes(tbd.max_cpis)) ||
@@ -537,6 +650,7 @@
   return {serializeConfig, displayOnlyChange, networkIqEndpoint, scaledInputNumber, channelizerStandards, channelizerPresets,
     channelizerPreview, scaleDelayBin, effectiveDelayConfig, legacyDelayReferenceRate,
     detectionProfiles, trackingProfiles, gainMode, applyGainMode, clutterMode, applyClutterMode,
+    clutterAlgorithm, applyClutterAlgorithm, clutterRangeMode, applyClutterRangeMode, slidingEcaCfarAdvice,
     detectionSensitivity, applyDetectionSensitivity, weakTargetMode, applyWeakTargetMode,
     cleanupDisabledFeatureDependents,
     temporalConfirmationErrors, temporalConfirmationRequirements,

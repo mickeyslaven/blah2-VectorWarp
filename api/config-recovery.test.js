@@ -50,6 +50,9 @@ function migrationRegressions() {
     const preMigration = readConfig(filename);
     if (before.process.clutter.followAmbiguity === undefined)
       assert.equal(preMigration.config.process.clutter.followAmbiguity, false);
+    if (before.process.clutter.sliding_eca?.enable === undefined)
+      assert.equal(preMigration.config.process.clutter.sliding_eca.enable, false,
+        'omitted sliding_eca must match native disabled semantics on read');
     if (before.capture.device.type === 'Kraken')
       assert.equal(preMigration.config.capture.device.heimdall.gain_control, 'fixed',
         'a legacy fixed-gain receiver must not become a measured-gain probe');

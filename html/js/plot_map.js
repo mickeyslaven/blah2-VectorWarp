@@ -262,11 +262,21 @@ function updateMaxHoldControls(display) {
     decay.addEventListener('change', () => {
       const nextRate = Number(decay.value);
       if (!Number.isFinite(nextRate) || nextRate < 0 || nextRate > 20) return;
+      const prevRate = effectiveMaxHoldDecayRate(lastMaxHoldDisplay);
+      const prevDisplay = lastMaxHoldDisplay;
       pendingMaxHoldDecay = {value: nextRate, confirmedAt: 0, expiresAt: Date.now() + 5000};
       lastMaxHoldDisplay = {...(lastMaxHoldDisplay || {}), max_hold_decay_db_per_second: nextRate};
       if (maxHoldState) maxHoldState.rate = nextRate;
       updateMaxHoldControls(lastMaxHoldDisplay);
-      void queueMaxHoldDecaySave(nextRate).catch(() => {});
+      void queueMaxHoldDecaySave(nextRate).catch(() => {
+        if (pendingMaxHoldDecay && pendingMaxHoldDecay.value !== nextRate) return;
+        pendingMaxHoldDecay = null;
+        lastMaxHoldDisplay = prevDisplay;
+        if (maxHoldState) maxHoldState.rate = prevRate;
+        updateMaxHoldControls(prevDisplay);
+        const statusEl = bar.querySelector('[data-maxhold-status]');
+        if (statusEl) statusEl.textContent = 'Save failed — reverted decay rate.';
+      });
     });
     const clear = document.createElement('button');
     clear.type = 'button';

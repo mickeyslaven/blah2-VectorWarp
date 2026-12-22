@@ -95,6 +95,12 @@ for (const filename of ['config.yml', 'HackRF', 'Kraken',
   const config = configured();
   profiles.applyClutterMode(config, 'automatic');
   assert.deepEqual([config.process.clutter.enable, config.process.clutter.followAmbiguity], [true, true]);
+  // Transitioning Automatic -> Custom must preserve inclusive ambiguity.delayMax (+1 exclusive endpoint).
+  config.process.clutter.delayMax = config.process.ambiguity.delayMax;
+  profiles.applyClutterRangeMode(config, 'custom');
+  assert.equal(config.process.clutter.followAmbiguity, false);
+  assert.deepEqual([config.process.clutter.delayMin, config.process.clutter.delayMax],
+    [config.process.ambiguity.delayMin, config.process.ambiguity.delayMax + 1]);
   profiles.applyClutterMode(config, 'off'); assert.equal(config.process.clutter.enable, false);
   profiles.applyClutterMode(config, 'custom');
   assert.deepEqual([config.process.clutter.enable, config.process.clutter.followAmbiguity], [true, false]);
@@ -103,6 +109,19 @@ for (const filename of ['config.yml', 'HackRF', 'Kraken',
   assert.equal(profiles.clutterMode(config), 'custom', 'legacy half-open bounds remain explicit custom intent');
   assert.deepEqual([config.process.clutter.delayMin, config.process.clutter.delayMax],
     [config.process.ambiguity.delayMin, config.process.ambiguity.delayMax]);
+  // Explicit Off / ECA / Sliding ECA algorithm selector.
+  profiles.applyClutterAlgorithm(config, 'sliding_eca');
+  assert.equal(profiles.clutterAlgorithm(config), 'sliding_eca');
+  assert.equal(config.process.clutter.enable, true);
+  assert.equal(config.process.clutter.sliding_eca.enable, true);
+  profiles.applyClutterAlgorithm(config, 'eca');
+  assert.equal(profiles.clutterAlgorithm(config), 'eca');
+  assert.equal(config.process.clutter.enable, true);
+  assert.equal(config.process.clutter.sliding_eca.enable, false);
+  profiles.applyClutterAlgorithm(config, 'off');
+  assert.equal(profiles.clutterAlgorithm(config), 'off');
+  assert.equal(config.process.clutter.enable, false);
+  assert.equal(config.process.clutter.sliding_eca.enable, false);
 }
 {
   const config = configured();

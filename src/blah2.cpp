@@ -1506,7 +1506,7 @@ try
   if (preopenedReplayReader) capture->adopt_replay_reader(std::move(preopenedReplayReader));
   if (!state && tree["capture"].has_child("aircraft_clips")) {
     bool enabled = false;
-    double preSeconds = 0, postSeconds = 0;
+    double preSeconds = 2.0, postSeconds = 3.0;
     auto clips = tree["capture"]["aircraft_clips"];
     if (clips.has_child("enabled")) clips["enabled"] >> enabled;
     if (clips.has_child("pre_seconds")) clips["pre_seconds"] >> preSeconds;
