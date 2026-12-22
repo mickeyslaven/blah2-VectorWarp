@@ -48,5 +48,36 @@ try {
   assert.equal(timers.size, 0);
   assert.equal(JSON.parse(fs.readFileSync(filename, 'utf8')).future.latest, 3,
     'close synchronously persists latest state');
-} finally { fs.rmSync(directory, {recursive: true, force: true}); }
-console.log('PASS phase-anchored shared statistics flush, legacy bytes/restart, atomic failure and synchronous shutdown');
+  const yielding = new EvidenceStatistics(config, source, {filename: path.join(directory, 'yield.json'),
+    now: () => clock, flushScheduler: scheduler});
+  const syntheticState = {
+    schema: yielding.state.schema,
+    passes: [{id: 'p-0'}],
+    eligibilityEvents: Array.from({length: 20}, (_, i) => ({id: `ev-${i}`, truth_samples: [{t: i}]})),
+    active: Object.fromEntries(Array.from({length: 10}, (_, i) => [`HEX${i}`, {hex: `HEX${i}`, frames: i + 1}])),
+    trackPopulation: {siteKey: 'k', tracks: Object.fromEntries(Array.from({length: 40}, (_, i) => [`T${i}`, {id: `T${i}`}]))}
+  };
+  const expectedSnapshot = `${JSON.stringify(syntheticState)}\n`;
+  (async () => {
+    try {
+      const pending = yielding.stringifyStateYielding(syntheticState);
+      // Mutate cross-linked containers mid-yield: move active -> passes, prune events, delete track.
+      const moved = syntheticState.active.HEX9;
+      delete syntheticState.active.HEX9;
+      syntheticState.passes.push(moved);
+      syntheticState.eligibilityEvents.splice(0, 5);
+      delete syntheticState.trackPopulation.tracks.T39;
+      const serialized = await pending;
+      assert.equal(serialized, expectedSnapshot,
+        'yielding serializer must preserve atomic top-level snapshot across concurrent mutations');
+      yielding.close();
+      fs.rmSync(directory, {recursive: true, force: true});
+      console.log('PASS phase-anchored shared statistics flush, legacy bytes/restart, atomic failure, yielding serializer and synchronous shutdown');
+    } catch (err) {
+      yielding.close();
+      fs.rmSync(directory, {recursive: true, force: true});
+      process.exitCode = 1;
+      console.error(err);
+    }
+  })();
+} catch (err) { fs.rmSync(directory, {recursive: true, force: true}); throw err; }

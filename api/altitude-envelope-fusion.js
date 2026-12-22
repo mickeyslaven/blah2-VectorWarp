@@ -37,23 +37,44 @@ function intersectionEllipse(first, second) {
   const u = unit(cross(n,reference)), v = cross(n,u), radius = Math.sqrt(1-ratio);
   const origin = add(center,transform(scale(w,offset/w2)));
   const cosine = transform(scale(u,radius)), sine = transform(scale(v,radius));
+  const ox = origin[0], oy = origin[1], oz = origin[2];
+  const cx = cosine[0], cy = cosine[1], cz = cosine[2];
+  const sx = sine[0], sy = sine[1], sz = sine[2];
   return {center:origin, cosine, sine,
-    point:theta => add(origin,add(scale(cosine,Math.cos(theta)),scale(sine,Math.sin(theta))))};
+    point:theta => {
+      const ct = Math.cos(theta), st = Math.sin(theta);
+      return [ox + cx*ct + sx*st, oy + cy*ct + sy*st, oz + cz*ct + sz*st];
+    }};
 }
 
 // A 3-D covariance would be singular. Only the two observable normal
 // directions have finite local information; the entire contour carries the
 // unresolved tangent direction. Never report the pseudoinverse as a full fix.
 function normalUncertainty(point, pair) {
-  const rows = pair.map(m => gradient(point,m.transmitter));
-  if (rows.some(x => !x)) return null;
-  const weighted = rows.map((row,i) => scale(row,1/pair[i].sigmaKm));
-  const aa=dot(weighted[0],weighted[0]), ab=dot(weighted[0],weighted[1]), bb=dot(weighted[1],weighted[1]);
-  const determinant = aa*bb-ab*ab;
-  const maximum = (aa+bb+Math.hypot(aa-bb,2*ab))/2;
-  const minimum = determinant/maximum;
+  const px = point[0], py = point[1], pz = point[2];
+  const rp = Math.hypot(px, py, pz);
+  if (rp < 1e-8) return null;
+  const invRp = 1 / rp;
+  const ux = px * invRp, uy = py * invRp, uz = pz * invRp;
+  const t0 = pair[0].transmitter, t1 = pair[1].transmitter;
+  const d0x = px - t0[0], d0y = py - t0[1], d0z = pz - t0[2];
+  const r0 = Math.hypot(d0x, d0y, d0z);
+  if (r0 < 1e-8) return null;
+  const d1x = px - t1[0], d1y = py - t1[1], d1z = pz - t1[2];
+  const r1 = Math.hypot(d1x, d1y, d1z);
+  if (r1 < 1e-8) return null;
+  const inv0 = 1 / r0, inv1 = 1 / r1;
+  const invS0 = 1 / pair[0].sigmaKm, invS1 = 1 / pair[1].sigmaKm;
+  const w0x = (ux + d0x * inv0) * invS0, w0y = (uy + d0y * inv0) * invS0, w0z = (uz + d0z * inv0) * invS0;
+  const w1x = (ux + d1x * inv1) * invS1, w1y = (uy + d1y * inv1) * invS1, w1z = (uz + d1z * inv1) * invS1;
+  const aa = w0x*w0x + w0y*w0y + w0z*w0z;
+  const ab = w0x*w1x + w0y*w1y + w0z*w1z;
+  const bb = w1x*w1x + w1y*w1y + w1z*w1z;
+  const determinant = aa*bb - ab*ab;
+  const maximum = (aa + bb + Math.hypot(aa - bb, 2*ab)) / 2;
+  const minimum = determinant / maximum;
   if (!(minimum > 1e-10)) return null;
-  return {sigmaKm:1/Math.sqrt(minimum), condition:Math.sqrt(maximum/minimum)};
+  return {sigmaKm: 1/Math.sqrt(minimum), condition: Math.sqrt(maximum/minimum)};
 }
 
 // Doppler supplies two projections of velocity, not its third component.
@@ -61,20 +82,41 @@ function normalUncertainty(point, pair) {
 // even this minimum exceeds the aircraft speed envelope, no 3-D velocity can
 // support the sample. Position/sampling error widens the projection bounds.
 function minimumSpeed(point,pair,cpi,padding,maxSpeedKmS) {
-  const rows=pair.map(m=>gradient(point,m.transmitter));
-  if(rows.some(row=>!row)) return 0;
-  const a=dot(rows[0],rows[0]),b=dot(rows[0],rows[1]),d=dot(rows[1],rows[1]),det=a*d-b*b;
-  if(!(det>1e-12)) return 0;
-  const bounds=pair.map(m=>{
-    const near=Math.min(norm(point),norm(sub(point,m.transmitter)))-padding;
-    const error=C/m.carrierHz/cpi+(near>0?4*maxSpeedKmS*padding/near:4*maxSpeedKmS);
-    return [m.rangeRateKmS-error,m.rangeRateKmS+error];
-  });
-  const clamp=(x,interval)=>Math.max(interval[0],Math.min(interval[1],x));
-  const trials=[[clamp(0,bounds[0]),clamp(0,bounds[1])]];
-  for(const x of bounds[0]) trials.push([x,clamp(b*x/a,bounds[1])]);
-  for(const y of bounds[1]) trials.push([clamp(b*y/d,bounds[0]),y]);
-  return Math.sqrt(Math.max(0,Math.min(...trials.map(([x,y])=>(d*x*x-2*b*x*y+a*y*y)/det))));
+  const px = point[0], py = point[1], pz = point[2];
+  const rp = Math.hypot(px, py, pz);
+  if (rp < 1e-8) return 0;
+  const invRp = 1 / rp;
+  const ux = px * invRp, uy = py * invRp, uz = pz * invRp;
+  const m0 = pair[0], m1 = pair[1];
+  const t0 = m0.transmitter, t1 = m1.transmitter;
+  const d0x = px - t0[0], d0y = py - t0[1], d0z = pz - t0[2];
+  const r0 = Math.hypot(d0x, d0y, d0z);
+  if (r0 < 1e-8) return 0;
+  const d1x = px - t1[0], d1y = py - t1[1], d1z = pz - t1[2];
+  const r1 = Math.hypot(d1x, d1y, d1z);
+  if (r1 < 1e-8) return 0;
+  const g0x = ux + d0x / r0, g0y = uy + d0y / r0, g0z = uz + d0z / r0;
+  const g1x = ux + d1x / r1, g1y = uy + d1y / r1, g1z = uz + d1z / r1;
+  const a = g0x*g0x + g0y*g0y + g0z*g0z;
+  const b = g0x*g1x + g0y*g1y + g0z*g1z;
+  const d = g1x*g1x + g1y*g1y + g1z*g1z;
+  const det = a*d - b*b;
+  if (!(det > 1e-12)) return 0;
+  const near0 = (rp < r0 ? rp : r0) - padding;
+  const err0 = C / m0.carrierHz / cpi + (near0 > 0 ? 4*maxSpeedKmS*padding/near0 : 4*maxSpeedKmS);
+  const lo0 = m0.rangeRateKmS - err0, hi0 = m0.rangeRateKmS + err0;
+  const near1 = (rp < r1 ? rp : r1) - padding;
+  const err1 = C / m1.carrierHz / cpi + (near1 > 0 ? 4*maxSpeedKmS*padding/near1 : 4*maxSpeedKmS);
+  const lo1 = m1.rangeRateKmS - err1, hi1 = m1.rangeRateKmS + err1;
+  const clamp0 = x => x < lo0 ? lo0 : x > hi0 ? hi0 : x;
+  const clamp1 = y => y < lo1 ? lo1 : y > hi1 ? hi1 : y;
+  const q = (x, y) => (d*x*x - 2*b*x*y + a*y*y) / det;
+  let best = q(clamp0(0), clamp1(0));
+  let v = q(lo0, clamp1(b*lo0/a)); if (v < best) best = v;
+  v = q(hi0, clamp1(b*hi0/a)); if (v < best) best = v;
+  v = q(clamp0(b*lo1/d), lo1); if (v < best) best = v;
+  v = q(clamp0(b*hi1/d), hi1); if (v < best) best = v;
+  return Math.sqrt(best > 0 ? best : 0);
 }
 
 function circularRuns(samples) {
@@ -344,42 +386,90 @@ class EnvelopePersistence {
       return out;
     };
     const pendingGlobalEntries = [];
+    // Precompute per-envelope geometry bounds once per CPI instead of scanning
+    // every vertex array inside the O(N_cand * N_prior) pair filter.
+    const computeMinRx = rows => {
+      let m = Infinity;
+      for (let i = 0; i < rows.length; ++i) {
+        const v = rows[i];
+        const r = Math.hypot(v.local_east_km, v.local_north_km, v.local_up_km || 0);
+        if (r < m) m = r;
+      }
+      return Math.max(0.15, m);
+    };
+    const computeMinTx = (rows, cache, tx) => {
+      const key = `${tx[0]},${tx[1]},${tx[2]}`;
+      let cached = cache.get(key);
+      if (cached !== undefined) return cached;
+      let m = Infinity;
+      const tx0 = tx[0], tx1 = tx[1], tx2 = tx[2];
+      for (let i = 0; i < rows.length; ++i) {
+        const v = rows[i];
+        const r = Math.hypot(v.local_east_km - tx0, v.local_north_km - tx1, (v.local_up_km || 0) - tx2);
+        if (r < m) m = r;
+      }
+      cached = Math.max(0.15, m);
+      cache.set(key, cached);
+      return cached;
+    };
+    const canMatch = eligible && dt > 0 && dt <= this.maximumGapSeconds && old.length > 0 && candidates.length > 0;
+    const oldMeta = canMatch ? old.map(prior => {
+      const b = prior.position_envelope.vertices;
+      const bySite = new Map();
+      for (const m of prior.contributors) if (!bySite.has(m.transmitter_site)) bySite.set(m.transmitter_site, m);
+      return {
+        prior,
+        vertices: b,
+        center: b[Math.floor(b.length / 2)],
+        radius: prior.position_envelope.horizontal_radius_km,
+        minRx: prior._minRx > 0 ? prior._minRx : computeMinRx(b),
+        minTxCache: prior._minTxCache || new Map(),
+        bySite
+      };
+    }) : [];
     const next=candidates.map(candidate=>{
-      const matches=eligible && dt>0 && dt<=this.maximumGapSeconds ? old.filter(prior=>{
-        const a=candidate.position_envelope.vertices, b=prior.position_envelope.vertices;
-        const minRx = rows => Math.max(0.15, rows.reduce((m, v) =>
-          Math.min(m, Math.hypot(v.local_east_km, v.local_north_km, v.local_up_km || 0)), Infinity));
-        const rRxMin = Math.min(minRx(a), minRx(b));
+      const a = candidate.position_envelope.vertices;
+      const candCenter = a[Math.floor(a.length / 2)];
+      const candRadius = candidate.position_envelope.horizontal_radius_km;
+      const candMinRx = canMatch ? computeMinRx(a) : null;
+      const candMinTxCache = canMatch ? new Map() : null;
+      const matches = canMatch ? oldMeta.filter(pm => {
+        const prior = pm.prior;
+        // Enclosing balls yield a conservative necessary speed check; evaluate
+        // this O(1) bound first before checking per-contributor vertex distances.
+        const q = pm.center;
+        if (!(Math.hypot(candCenter.local_east_km - q.local_east_km,
+            candCenter.local_north_km - q.local_north_km) <=
+            candRadius + pm.radius + this.maxSpeedKmS * dt))
+          return false;
+        const rRxMin = Math.min(candMinRx, pm.minRx);
         const vMax = this.maxSpeedKmS;
         const rxRateGeom = Math.min(2 * vMax, (vMax * vMax / rRxMin) * dt);
-        if (!candidate.contributors.every(current=>{
-          const previous=prior.contributors.find(m=>m.transmitter_site===current.transmitter_site);
+        for (let ci = 0; ci < candidate.contributors.length; ++ci) {
+          const current = candidate.contributors[ci];
+          const previous = pm.bySite.get(current.transmitter_site);
           if (!previous) return false;
           const tx = current.transmitter_enu || previous.transmitter_enu || null;
           let txRateGeom = 0;
           if (tx) {
-            const minTx = rows => Math.max(0.15, rows.reduce((m, v) =>
-              Math.min(m, Math.hypot(v.local_east_km - tx[0], v.local_north_km - tx[1], (v.local_up_km || 0) - tx[2])), Infinity));
-            const rTxMin = Math.min(minTx(a), minTx(b));
+            const rTxMin = Math.min(
+              computeMinTx(a, candMinTxCache, tx),
+              computeMinTx(pm.vertices, pm.minTxCache, tx));
             txRateGeom = Math.min(2 * vMax, (vMax * vMax / rTxMin) * dt);
           }
           const rateGeomMargin = rxRateGeom + txRateGeom;
           const rangeGeomMargin = 0.5 * rateGeomMargin * dt;
-          const sigma=3*Math.hypot(current.range_sigma_km,previous.range_sigma_km);
-          const rangeError=Math.abs(current.excess_path_km-previous.excess_path_km-
-            .5*(current.bistatic_range_rate_km_s+previous.bistatic_range_rate_km_s)*dt);
-          const rateError=Math.abs(current.bistatic_range_rate_km_s-previous.bistatic_range_rate_km_s);
-          const rateResolution=Math.max(C/current.carrier_frequency_hz,C/previous.carrier_frequency_hz)/this.cpiSeconds;
-          return rangeError<=sigma+this.maxAccelerationKmS2*dt*dt+rangeGeomMargin &&
-            rateError<=rateResolution+2*this.maxAccelerationKmS2*dt+rateGeomMargin;
-        })) return false;
-        // Enclosing balls yield a conservative necessary speed check. Their
-        // overlap cannot establish a unique correspondence or target identity.
-        const center=rows=>rows[Math.floor(rows.length/2)];
-        const p=center(a),q=center(b);
-        return Math.hypot(p.local_east_km-q.local_east_km,p.local_north_km-q.local_north_km)<=
-          candidate.position_envelope.horizontal_radius_km+prior.position_envelope.horizontal_radius_km+this.maxSpeedKmS*dt;
-      }) : [];
+          const sigma = 3 * Math.hypot(current.range_sigma_km, previous.range_sigma_km);
+          const rangeError = Math.abs(current.excess_path_km - previous.excess_path_km -
+            .5 * (current.bistatic_range_rate_km_s + previous.bistatic_range_rate_km_s) * dt);
+          const rateError = Math.abs(current.bistatic_range_rate_km_s - previous.bistatic_range_rate_km_s);
+          const rateResolution = Math.max(C / current.carrier_frequency_hz, C / previous.carrier_frequency_hz) / this.cpiSeconds;
+          if (!(rangeError <= sigma + this.maxAccelerationKmS2 * dt * dt + rangeGeomMargin &&
+                rateError <= rateResolution + 2 * this.maxAccelerationKmS2 * dt + rateGeomMargin))
+            return false;
+        }
+        return true;
+      }).map(pm => pm.prior) : [];
       const seqEntriesOf = c => {
         const out = [];
         for (const m of c.contributors || []) {
@@ -424,6 +514,7 @@ class EnvelopePersistence {
       return {...candidate,id:matches.length===1?matches[0].id:`E${String(this.nextId++).padStart(4,'0')}`,
         timestamp,state:supported?'ENVELOPE_SUPPORTED':'ENVELOPE_CANDIDATE',supporting_cpis:supporting,
         _observedLedger: nextObs, _creditedLedger: nextCred, _slidingCount: nextSlide,
+        _minRx: candMinRx, _minTxCache: candMinTxCache,
         temporal_support:{causal:true,independent_cpi_votes:supporting,required_cpis:this.required,
           branch_resolved:false,unique_predecessor:matches.length===1,
           method:'range-rate-consistency-and-conservative-maximum-speed-envelope',
@@ -439,7 +530,7 @@ class EnvelopePersistence {
       ledgerMutateAdd(this.globalObservedLedger, pendingGlobalEntries, 128, 128);
     }
     this.previous=eligible?next:[];this.timestamp=timestamp;
-    return next.map(({_observedLedger,_creditedLedger,_slidingCount,...rest})=>rest);
+    return next.map(({_observedLedger,_creditedLedger,_slidingCount,_minRx,_minTxCache,...rest})=>rest);
   }
 }
 

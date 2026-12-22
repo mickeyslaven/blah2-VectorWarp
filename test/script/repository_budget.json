@@ -32593,6 +32593,218 @@
           6253
         ]
       }
+    },
+    {
+      "owner": "VectorWarp shared-source GPU startup warmup and API hot-path latency",
+      "purpose": "Eliminate cold-start shared-source GPU shader compilation spikes (>500 ms early CPIs) via zero-publish synthetic startup warmup and eager promote compilation, and relieve single-thread vectorwarp-api CPU saturation in envelope persistence, track-fusion interval dedup, evidence statistics yielding serialization, and async gzip responses.",
+      "rejected_reuse": "Reusing CanonicalRadar::warmUp() bypassed shared-source deviceSource lanes because wideband ingress owns the physical ring and sliding ECA promote kernels; leaving /api/tracker/fused uncompressed or synchronous JSON serialization in EvidenceStatistics kept event-loop stalls above watchdog thresholds.",
+      "cleanup_plan": "Keep shared-source warmup inside SharedInputSession::initialize() with zero wire/ABI changes and revisit envelope persistence geometry caching if multi-illuminator fusion moves into a worker thread.",
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          2531503,
+          2539684
+        ],
+        "context_characters:build-release/contracts": [
+          503288,
+          503362
+        ],
+        "context_characters:evidence-api": [
+          404213,
+          409304
+        ],
+        "context_characters:geolocation-api": [
+          443372,
+          447872
+        ],
+        "context_characters:installation/contracts": [
+          302602,
+          302676
+        ],
+        "context_characters:native-ambiguity": [
+          959842,
+          968124
+        ],
+        "context_characters:native-ambiguity/contracts": [
+          1356392,
+          1357834
+        ],
+        "context_characters:operational-tools/contracts": [
+          1232042,
+          1232116
+        ],
+        "context_characters:production": [
+          12758617,
+          12778408
+        ],
+        "context_characters:qualified-private-gpu": [
+          1533441,
+          1535109
+        ],
+        "context_characters:qualified-private-gpu/contracts": [
+          411084,
+          411176
+        ],
+        "context_characters:runtime-api": [
+          870513,
+          870772
+        ],
+        "context_characters:runtime-api/contracts": [
+          1312727,
+          1322318
+        ],
+        "context_lines:build-integration/contracts": [
+          51339,
+          51519
+        ],
+        "context_lines:build-release/contracts": [
+          10274,
+          10275
+        ],
+        "context_lines:evidence-api": [
+          7407,
+          7509
+        ],
+        "context_lines:geolocation-api": [
+          7644,
+          7746
+        ],
+        "context_lines:installation/contracts": [
+          5099,
+          5100
+        ],
+        "context_lines:native-ambiguity": [
+          18528,
+          18709
+        ],
+        "context_lines:native-ambiguity/contracts": [
+          24606,
+          24635
+        ],
+        "context_lines:operational-tools/contracts": [
+          22408,
+          22409
+        ],
+        "context_lines:production": [
+          243567,
+          243994
+        ],
+        "context_lines:qualified-private-gpu": [
+          30711,
+          30747
+        ],
+        "context_lines:qualified-private-gpu/contracts": [
+          8540,
+          8541
+        ],
+        "context_lines:runtime-api": [
+          16271,
+          16277
+        ],
+        "context_lines:runtime-api/contracts": [
+          23275,
+          23479
+        ],
+        "context_tokens:build-integration/contracts": [
+          617366,
+          619760
+        ],
+        "context_tokens:build-release/contracts": [
+          120054,
+          120073
+        ],
+        "context_tokens:evidence-api": [
+          92834,
+          94036
+        ],
+        "context_tokens:geolocation-api": [
+          112574,
+          113789
+        ],
+        "context_tokens:installation/contracts": [
+          70685,
+          70704
+        ],
+        "context_tokens:native-ambiguity": [
+          258852,
+          261275
+        ],
+        "context_tokens:native-ambiguity/contracts": [
+          336456,
+          336823
+        ],
+        "context_tokens:native-runtime": [
+          54049,
+          54051
+        ],
+        "context_tokens:operational-tools/contracts": [
+          293967,
+          293986
+        ],
+        "context_tokens:production": [
+          3198773,
+          3204109
+        ],
+        "context_tokens:qualified-private-gpu": [
+          426451,
+          426864
+        ],
+        "context_tokens:qualified-private-gpu/contracts": [
+          110969,
+          111000
+        ],
+        "context_tokens:runtime-api": [
+          209328,
+          209409
+        ],
+        "context_tokens:runtime-api/contracts": [
+          314799,
+          317216
+        ],
+        "lines:api": [
+          41861,
+          42071
+        ],
+        "lines:core": [
+          30711,
+          30747
+        ],
+        "lines:src": [
+          106892,
+          107073
+        ],
+        "oversized_bytes:api/evidence-statistics.js": [
+          193120,
+          196509
+        ],
+        "oversized_bytes:api/multi-illuminator-track-fusion.js": [
+          219207,
+          220086
+        ],
+        "oversized_bytes:api/server.js": [
+          163952,
+          164026
+        ],
+        "oversized_bytes:core/GpuResidentFrame.private.h": [
+          195798,
+          195833
+        ],
+        "oversized_lines:api/evidence-statistics.js": [
+          3400,
+          3459
+        ],
+        "oversized_lines:api/multi-illuminator-track-fusion.js": [
+          3616,
+          3627
+        ],
+        "oversized_lines:api/server.js": [
+          2910,
+          2911
+        ],
+        "oversized_lines:core/GpuResidentFrame.private.h": [
+          3387,
+          3388
+        ]
+      }
     }
   ]
 }

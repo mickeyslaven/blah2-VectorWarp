@@ -153,18 +153,189 @@ struct SharedInputSession {
  std::vector<std::optional<resident::Config>> lanes;
  std::vector<bool> detached;
  std::vector<std::vector<uint32_t>> inputOrder;
+ std::vector<ResidentFramePipeline*> lanePipelines;
+ std::vector<size_t> laneTrackerWords;
  std::unique_ptr<ResidentWidebandIngress> ingress;
  std::shared_ptr<SharedLanePool> sharedPool;
  std::shared_ptr<SharedCoherentScratch> sharedCoherent;
  AllocationExit released{};
+ bool warmed=false;
  SharedInputSession(std::shared_ptr<Context> c,wideband_gpu::Config f)
   :context(std::move(c)),acquisition(std::move(f)),lanes(acquisition.lanes.size()),detached(lanes.size()),
-   inputOrder(lanes.size()),
+   inputOrder(lanes.size()),lanePipelines(lanes.size(),nullptr),laneTrackerWords(lanes.size(),0),
    sharedPool(std::make_shared<SharedLanePool>()),sharedCoherent(std::make_shared<SharedCoherentScratch>()){
   sharedPool->minTransientScratchBytes=wideband_stage::VulkanWideband::rawStorageBytes(acquisition,*context);
   context->releaseEvidence=&released;
  }
  ~SharedInputSession(){if(context)context->releaseEvidence=nullptr;}
+ void warmUp(){
+  if(warmed||!ingress||ingress->liveInputStarted()||lanes.empty())return;
+  uint64_t commonEpoch=UINT64_MAX;
+  uint64_t maxSpan=0;
+  for(size_t i=0;i<lanes.size();++i){
+   if(!lanes[i]||detached[i]||!lanePipelines[i])return;
+   const uint64_t ep=lanes[i]->coherent.sourceEpoch;
+   if(i==0)commonEpoch=ep;
+   else if(ep!=commonEpoch)return;
+   maxSpan=std::max(maxSpan,lanes[i]->coherent.sourceSamplesPerCpi);
+  }
+  if(!maxSpan||!acquisition.channels||!acquisition.maxInputSamples)return;
+  const uint64_t warmupEpoch=(commonEpoch!=UINT64_MAX)?commonEpoch:0ULL;
+  const auto started=std::chrono::steady_clock::now();
+  const uint32_t warmupFrames=(context->candidate.properties.deviceType==VK_PHYSICAL_DEVICE_TYPE_CPU)?1u:2u;
+  const uint32_t chCount=acquisition.channels;
+  const uint32_t chunkCap=std::min<uint32_t>(acquisition.maxInputSamples,1048576u);
+  std::vector<std::vector<std::complex<float>>> rawBufs(chCount,std::vector<std::complex<float>>(chunkCap));
+  std::vector<const std::complex<float>*> rawPtrs(chCount);
+  uint32_t rng=0x5657574du;
+  auto nextFloat=[&]() -> float {
+   rng^=rng<<13; rng^=rng>>17; rng^=rng<<5;
+   return (float(rng&0xffffu)/32768.0f)-1.0f;
+  };
+  for(uint32_t k=0;k<chunkCap;++k){
+   const std::complex<float> ref(0.5f*nextFloat(),0.5f*nextFloat());
+   rawBufs[0][k]=ref;
+   for(uint32_t ch=1;ch<chCount;++ch)
+    rawBufs[ch][k]=0.35f*ref+std::complex<float>(0.1f*nextFloat(),0.1f*nextFloat());
+  }
+  for(uint32_t ch=0;ch<chCount;++ch)rawPtrs[ch]=rawBufs[ch].data();
+  // Hoist non-canonical host readback scratch outside the warmup frame loop.
+  size_t maxSpec=0,maxMaps=0,maxFusedReal=0,maxFused=0,maxSel=0,maxDisp=0,maxDet=0,maxTrk=0;
+  for(size_t i=0;i<lanes.size();++i){
+   const auto& cfg=*lanes[i];
+   if(cfg.coherent.enabled)continue;
+   const auto& pipe=*lanePipelines[i];
+   const auto& g=cfg.geometry;
+   const size_t cells=size_t(g.doppler)*g.delays;
+   maxSpec=std::max(maxSpec,size_t(cfg.spectrumBins));
+   maxMaps=std::max(maxMaps,cells*g.channels);
+   if(cfg.realOnlyFused)maxFusedReal=std::max(maxFusedReal,cells);
+   else maxFused=std::max(maxFused,cells);
+   if(pipe.config_.selectedComplex)maxSel=std::max(maxSel,cells);
+   if(pipe.work_->postprocessStage&&!cfg.omitDisplay)maxDisp=std::max(maxDisp,cells);
+   if(pipe.work_->postprocessStage&&cfg.detector.enabled)maxDet=std::max(maxDet,cells);
+   if(pipe.tracker_)maxTrk=std::max(maxTrk,laneTrackerWords[i]);
+  }
+  std::vector<std::complex<double>> spec(maxSpec);
+  std::vector<double> specDb(maxSpec);
+  std::vector<std::complex<float>> maps(maxMaps);
+  std::vector<double> fusedReal(maxFusedReal);
+  std::vector<std::complex<double>> fused(maxFused);
+  std::vector<std::complex<double>> selectedComplex(maxSel);
+  std::vector<double> display(maxDisp);
+  std::vector<PostprocessDetection> detections(maxDet);
+  std::vector<uint32_t> trackerBank(maxTrk);
+  std::vector<bool> skipLane(lanes.size(),false);
+  uint64_t pushed=0;
+  auto cleanup=[&](bool markClean){
+   for(size_t i=0;i<lanes.size();++i){
+    if(auto* pipe=lanePipelines[i]){
+     if(pipe->poisoned_)continue;
+     if(pipe->tracker_&&pipe->tracker_->pending())pipe->tracker_->abort(pipe->tracker_->preparedToken());
+     pipe->abortClutterGuard();
+     pipe->reset();
+     pipe->resetInput();
+     pipe->generation_=0;
+     pipe->work_->clutter->setGeneration(0);
+    }
+   }
+   if(!ingress->poisoned())ingress->reset();
+   context->diagnostics.reset();
+   if(markClean)warmed=true;
+  };
+  try{
+   for(uint32_t frame=0;frame<warmupFrames;++frame){
+    const uint64_t targetEnd=uint64_t(frame+1u)*maxSpan;
+    while(pushed<targetEnd){
+     const uint32_t n=uint32_t(std::min<uint64_t>(chunkCap,targetEnd-pushed));
+     wideband_gpu::Backend::InputView view{rawPtrs,n};
+     ingress->pushWarmupRaw(view,pushed,warmupEpoch);
+     pushed+=n;
+    }
+    for(size_t i=0;i<lanes.size();++i){
+     if(skipLane[i])continue;
+     const auto& cfg=*lanes[i];
+     auto& pipe=*lanePipelines[i];
+     const uint64_t span=cfg.coherent.sourceSamplesPerCpi;
+     const uint64_t dec=std::max<uint64_t>(1u,ingress->config().lanes[i].decimation);
+     const uint64_t endSample=pushed-(pushed%dec);
+     if(endSample<span)continue;
+     const uint64_t firstSample=endSample-span;
+     const integration::matched_cfar::FrameStamp stamp{
+      warmupEpoch,uint64_t(frame+1u),firstSample,endSample,
+      uint64_t(frame+1u),cfg.coherent.sourcePlan,uint32_t(i),1u,0u};
+     pipe.generation_=frame;
+     pipe.work_->clutter->setGeneration(frame);
+     if(cfg.coherent.enabled){
+      if(!ingress->prepareLane(i,pipe,stamp)){
+       if(!pipe.poisoned_){pipe.resetInput();pipe.generation_=0;pipe.work_->clutter->setGeneration(0);}
+       skipLane[i]=true;
+       continue;
+      }
+      ResidentFramePipeline::CanonicalEndpoint ep{};
+      ep.stamp=stamp;
+      ep.available=frame+1u;
+      for(uint32_t k=0;k<=frame&&k<8u;++k)ep.newestFirst[k]=uint64_t(frame+1u-k);
+      ep.trackerTimestamp=1000u+uint64_t(frame)*500u;
+      ep.consumedSequence=uint64_t(frame+1u);
+      ResidentFramePipeline::CanonicalProducts products;
+      if(pipe.finishCanonicalRadar(ep,products)){
+       if(pipe.tracker_&&pipe.tracker_->pending())pipe.commitTracker(products.tracker.token);
+      }else{
+       if(!pipe.poisoned_){pipe.resetInput();pipe.generation_=0;pipe.work_->clutter->setGeneration(0);}
+       skipLane[i]=true;
+      }
+     }else{
+      ReferenceCheckpoint refCp{};
+      ReferenceOutputs refOut{&refCp,spec.data(),cfg.spectrumBins,specDb.data(),cfg.spectrumBins,nullptr,0};
+      if(!ingress->prepareNonCanonicalLane(i,pipe,stamp,refOut))continue;
+      const auto& g=cfg.geometry;
+      const size_t cells=size_t(g.doppler)*g.delays;
+      PostprocessMetrics pm{};
+      TrackerResult trkRes{};
+      ResidentFrameOutputs out{};
+      out.maps=maps.data();out.mapCount=cells*g.channels;
+      if(cfg.realOnlyFused){out.fusedReal=fusedReal.data();out.fusedRealCount=cells;}
+      else{out.fused=fused.data();out.fusedCount=cells;}
+      if(pipe.config_.selectedComplex){out.selectedComplex=selectedComplex.data();out.selectedComplexCount=cells;}
+      if(pipe.work_->postprocessStage){
+       out.postprocess.metrics=&pm;
+       if(!cfg.omitDisplay){out.postprocess.display=display.data();out.postprocess.displayCount=cells;}
+       if(cfg.detector.enabled){out.postprocess.detections=detections.data();out.postprocess.detectionCapacity=cells;}
+      }
+      if(pipe.tracker_){
+       out.tracker={trackerBank.data(),laneTrackerWords[i],&trkRes};
+       out.trackerTimestamp=1000u+uint64_t(frame)*500u;
+       out.consumedInputSequence=uint64_t(frame+1u);
+      }
+      if(pipe.finishResidentRadar(out)){
+       if(pipe.tracker_&&pipe.tracker_->pending())pipe.commitTracker(trkRes.token);
+      }
+      pipe.abortClutterGuard();
+     }
+    }
+   }
+  }catch(const ClutterRejected&){
+  }catch(const std::domain_error&){
+  }catch(...){
+   cleanup(false);
+   throw;
+  }
+  if(ingress->poisoned()){
+   cleanup(false);
+   throw std::logic_error("Shared-source GPU warmup poisoned wideband ingress");
+  }
+  for(size_t i=0;i<lanes.size();++i){
+   if(lanePipelines[i]&&lanePipelines[i]->poisoned_){
+    cleanup(false);
+    throw std::logic_error("Shared-source GPU warmup poisoned a lane pipeline");
+   }
+  }
+  cleanup(true);
+  const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
+  std::fprintf(stderr,"[Startup] shared-source GPU warmup complete lanes=%zu frames=%u elapsed_ms=%.1f publish=0\n",
+   lanes.size(),warmupFrames,ms);
+ }
  ResidentWidebandIngress& initialize(){
   if(!context)throw std::logic_error("Shared source has closed");
   if(!ingress){
@@ -177,6 +348,9 @@ struct SharedInputSession {
    ingress=std::make_unique<ResidentWidebandIngress>(context,acquisition,radar,std::move(sharedRaw));
    for(size_t i=0;i<inputOrder.size();++i)
     if(!inputOrder[i].empty())ingress->bindLaneInputOrder(i,inputOrder[i]);
+   for(size_t i=0;i<lanePipelines.size();++i)
+    if(lanePipelines[i])ingress->prepareLaneOutput(i,lanePipelines[i]->work_->radarInput());
+   warmUp();
   }
   return *ingress;
  }
@@ -542,6 +716,10 @@ public:
   c.coherent.enabled?makeResidentCoherentRoute(c,source_?source_->sharedCoherent:nullptr):nullptr,source_?source_->context:nullptr,source_?source_->sharedPool:nullptr)){
  if(config_.coherent.deviceSource!=bool(source_))throw std::invalid_argument("Resident source transport differs from configured capture route");
  if(!source_)pipeline_->context_.releaseEvidence=&exit_;
+ else{
+  source_->lanePipelines.at(config_.coherent.sourceLane)=pipeline_.get();
+  source_->laneTrackerWords.at(config_.coherent.sourceLane)=count<uint32_t>(Section::tracker0);
+ }
  outputPresence_=resident::outputPresence(config_.presence,0);
  if(const char* path=std::getenv("BLAH2_GPU_SUBMIT_CONTEXT_CGROUP")){if(!*path)throw std::invalid_argument("Empty resident context probe path");
  pipeline_->configureSubmitContextProbe(path);}}
@@ -867,6 +1045,7 @@ public:
  cafService_.reset();
 #endif
  cafRing_.reset();
+ if(source_)source_->lanePipelines.at(config_.coherent.sourceLane)=nullptr;
  pipeline_.reset();
  if(source_){
   source_->detached.at(config_.coherent.sourceLane)=true;
@@ -886,6 +1065,7 @@ public:
    cafService_.reset();
 #endif
    cafRing_.reset();
+   source_->lanePipelines.at(config_.coherent.sourceLane)=nullptr;
    pipeline_.reset();
    source_->detached.at(config_.coherent.sourceLane)=true;
   }

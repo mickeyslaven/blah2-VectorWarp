@@ -3023,8 +3023,8 @@ try
   // exercises tracking too, then discards all learned signal/temporal state.
   std::cout << "[Startup] preparing DSP before capture source=synthetic publish=0\n";
   multiRadar->prepareStartup();
-  if (multiSharedSource && automaticRolesPending)
-    multiSharedSource->reset(); // Allocate role-independent wideband ingress before capture.
+  if (multiSharedSource)
+    multiSharedSource->reset(); // Initialize and warm up shared-source GPU ingress and lanes before capture.
   if (STOP_SIGNAL) return 0;
   // Admission is capability based and occurs only after the resident backend
   // has completed numerical qualification.  A failed qualification must keep

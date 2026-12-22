@@ -640,19 +640,25 @@ public:
     if (needRebuild) allocateStageResources();
   }
 
-  void record(VkCommandBuffer cb, Buffer& ring, Buffer& dest,
-              uint32_t channels, uint32_t capacity, uint32_t head,
-              uint32_t leftAvailRaw, uint32_t rightAvailRaw) {
+  void preparePromote(Buffer& dest, uint32_t channels) {
     if (dest.bytes != uint64_t(channels) * geom_.cpiSamples * 16ull)
       throw std::logic_error("GPU Sliding ECA destination size mismatch");
     if (!promoteKernel_) {
       promoteKernel_ = std::make_unique<Kernel>(context_,
         promoteSubtractSource(geom_.numTaps, !geom_.isContiguous).c_str(),
-        std::vector<Buffer*>{&ring, coeffs_.get(), &dest}, sizeof(PromotePush));
+        std::vector<Buffer*>{ring_, coeffs_.get(), &dest}, sizeof(PromotePush));
       boundDest_ = &dest;
     } else if (boundDest_ != &dest) {
       throw std::logic_error("GPU Sliding ECA destination buffer changed");
     }
+  }
+
+  void record(VkCommandBuffer cb, Buffer& ring, Buffer& dest,
+              uint32_t channels, uint32_t capacity, uint32_t head,
+              uint32_t leftAvailRaw, uint32_t rightAvailRaw) {
+    if (&ring != ring_)
+      throw std::logic_error("GPU Sliding ECA ring buffer changed");
+    preparePromote(dest, channels);
 
     const uint32_t leftAvail = std::min(leftAvailRaw, geom_.contextSamples);
     const uint32_t rightAvail = std::min(rightAvailRaw, geom_.contextSamples);

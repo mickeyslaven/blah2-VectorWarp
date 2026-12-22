@@ -118,24 +118,53 @@ function deduplicatedAssociationStatistics(passSets = [], directionalPassSets = 
     return {shared_by_multiple_channels: shared, only_by_channel: onlyByChannel,
       not_caught: uncaught};
   };
-  const channelContribution = channelIds.map(id => {
-    const rows = [...passes.values()].map(pass => pass.channels?.[id]).filter(Boolean);
-    const detectionOnly = [...passes.values()].filter(pass =>
-      pass.channels?.[id]?.detected === true && Object.entries(pass.channels)
-        .every(([other, value]) => other === id || value.detected !== true)).length;
-    const trackingOnly = [...passes.values()].filter(pass =>
-      pass.channels?.[id]?.tracked === true && Object.entries(pass.channels)
-        .every(([other, value]) => other === id || value.tracked !== true)).length;
-    return {channel: id, eligible_passes: rows.length,
-      eligible_only_on_channel: [...passes.values()].filter(pass =>
-        pass.channels?.[id] && Object.keys(pass.channels).length === 1).length,
-      detected_passes: rows.filter(row => row.detected).length,
-      tracked_passes: rows.filter(row => row.tracked).length,
-      unique_detection_contribution: detectionOnly,
-      unique_tracking_contribution: trackingOnly,
-      leave_one_out_detection_loss: detectionOnly,
-      leave_one_out_tracking_loss: trackingOnly};
-  });
+  const channelContribution = channelIds.map(id => ({
+    channel: id, eligible_passes: 0, eligible_only_on_channel: 0,
+    detected_passes: 0, tracked_passes: 0,
+    unique_detection_contribution: 0, unique_tracking_contribution: 0,
+    leave_one_out_detection_loss: 0, leave_one_out_tracking_loss: 0
+  }));
+  const contribByChannel = new Map();
+  for (const row of channelContribution) {
+    const list = contribByChannel.get(row.channel);
+    if (list) list.push(row); else contribByChannel.set(row.channel, [row]);
+  }
+  for (const pass of passes.values()) {
+    const entries = Object.entries(pass.channels || {});
+    let detCount = 0, trkCount = 0, singleDetId = null, singleTrkId = null;
+    for (let i = 0; i < entries.length; ++i) {
+      const [id, value] = entries[i];
+      if (!value) continue;
+      if (value.detected === true) { detCount += 1; singleDetId = id; }
+      if (value.tracked === true) { trkCount += 1; singleTrkId = id; }
+    }
+    const singleEligible = entries.length === 1;
+    for (let i = 0; i < entries.length; ++i) {
+      const [id, value] = entries[i];
+      if (!value) continue;
+      const rows = contribByChannel.get(id);
+      if (!rows) continue;
+      for (let r = 0; r < rows.length; ++r) {
+        const row = rows[r];
+        row.eligible_passes += 1;
+        if (singleEligible) row.eligible_only_on_channel += 1;
+        if (value.detected === true) {
+          row.detected_passes += 1;
+          if (detCount === 1 && singleDetId === id) {
+            row.unique_detection_contribution += 1;
+            row.leave_one_out_detection_loss += 1;
+          }
+        }
+        if (value.tracked === true) {
+          row.tracked_passes += 1;
+          if (trkCount === 1 && singleTrkId === id) {
+            row.unique_tracking_contribution += 1;
+            row.leave_one_out_tracking_loss += 1;
+          }
+        }
+      }
+    }
+  }
   const directionalPasses = directionalPassSets === passSets ? passes : new Map();
   if (directionalPassSets !== passSets)
     for (const channelPasses of directionalPassSets) for (const pass of channelPasses || []) {
@@ -423,12 +452,26 @@ class MultiIlluminatorEvidence {
     const lane = this.lane(frame?.id);
     if (!lane) return false;
     this.suspiciousLedger.accept(frame);
+    const mapObj = frame.map && typeof frame.map === 'object' ? frame.map : null;
+    const mapTs = mapObj?.timestamp;
+    const bothSeen = mapTs !== undefined &&
+      lane.exact?.state?.rfHealthLedger?.lastMapTs === mapTs &&
+      lane.operational?.state?.rfHealthLedger?.lastMapTs === mapTs;
+    const sharedMapRfSample = mapObj && !bothSeen && lane.exact?.limits ?
+      radarMetrics.extractMapRfSample(mapObj, lane.exact.limits) : undefined;
+    if (lane._sameLimits === undefined && lane.exact?.limits && lane.operational?.limits) {
+      const a = lane.exact.limits, b = lane.operational.limits;
+      const ak = Object.keys(a), bk = Object.keys(b);
+      lane._sameLimits = ak.length === bk.length && ak.every(k => Object.is(a[k], b[k]));
+    }
+    const sameLimits = sharedMapRfSample !== undefined && lane._sameLimits === true;
     for (const statistics of [lane.exact, lane.operational]) {
       if (frame.map || frame.clutter_metrics || frame.atsc_reference) {
         statistics.acceptMap?.(frame.map || {timestamp: frame.timestamp}, {
           clutterMetrics: frame.clutter_metrics || null,
           atscReference: frame.atsc_reference || null,
-          clutterAcceleration: frame.clutterAcceleration || null
+          clutterAcceleration: frame.clutterAcceleration || null,
+          precomputedRfSample: statistics === lane.exact || sameLimits ? sharedMapRfSample : undefined
         });
       }
       statistics.acceptDetection(frame.detections);

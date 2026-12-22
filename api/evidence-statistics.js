@@ -36,6 +36,7 @@ class StatisticsFlushScheduler {
   }
 }
 const sharedFlushScheduler = new StatisticsFlushScheduler();
+const sortedTimestampArrays = new WeakSet();
 // Detailed finalized evidence is a bounded working set; lifetime headline
 // counts roll into state.rollup. Without this boundary a long-running node can
 // exceed the loader's safety cap and lose operational score visibility on the
@@ -1489,7 +1490,7 @@ class EvidenceStatistics {
     this.setTimeout = setTimeoutFn; this.clearTimeout = clearTimeoutFn;
     this.frameCoalesceMs = finite(frameCoalesceMs) && frameCoalesceMs > 0 ? frameCoalesceMs : 0;
     this.lastPersistAt = 0; this.closed = false;
-    this._finalizedVersion = 0; this._dirty = false;
+    this._finalizedVersion = 0; this._dirty = false; this._dirtyVersion = 0;
     this._persisting = false; this._persistAgain = false;
     this._sitesJsonCache = null; this._finalizedBasisCache = null; this._finalizedPassBasisCache = null;
     this._journalSupported = passJournal.supportsPassJournal(this.fs);
@@ -1610,7 +1611,7 @@ class EvidenceStatistics {
       if (value.falseAlarmLedger?.siteKey !== this.key ||
           value.trackPopulation?.siteKey !== this.key) {
         this.state.falseAlarmLedger = emptyFalseAlarmLedger(this.key);
-        this.state.trackPopulation = null; this._dirty = true;
+        this.state.trackPopulation = null; this._dirty = true; this._dirtyVersion += 1;
       }
       if (this.state.accuracyLedger?.siteKey !== this.key)
         this.state.accuracyLedger = emptyAccuracyLedger(this.key);
@@ -1727,7 +1728,8 @@ class EvidenceStatistics {
     if (ccr !== null) observeSeries(ledger.ccrDb ||= emptySeriesAcc(), ledger.recentCcrDb ||= [], ccr);
     if (iso !== null) observeSeries(ledger.directPathIsolationDb ||= emptySeriesAcc(), ledger.recentIsolationDb ||= [], iso);
   }
-  acceptMap(frame, {clutterMetrics = null, atscReference = null, clutterAcceleration = null} = {}) {
+  acceptMap(frame, {clutterMetrics = null, atscReference = null, clutterAcceleration = null,
+    precomputedRfSample = undefined} = {}) {
     const parsed = parse(frame);
     if (!parsed || typeof parsed !== 'object') return;
     this.latest.map = {timestamp: parsed.timestamp ?? null, nRows: parsed.nRows ?? null,
@@ -1749,7 +1751,8 @@ class EvidenceStatistics {
         ledger.recentAtscPilotDb ||= [], atscReference.heldout_suppression_db);
     if (ledger.lastMapTs === ts) return;
     ledger.lastMapTs = ts;
-    const sample = radarMetrics.extractMapRfSample(parsed, this.limits);
+    const sample = precomputedRfSample !== undefined ? precomputedRfSample :
+      radarMetrics.extractMapRfSample(parsed, this.limits);
     if (!sample) return;
     if (sample.noise_floor_db !== null)
       observeSeries(ledger.noiseFloorDb ||= emptySeriesAcc(), ledger.recentNoiseFloorDb ||= [], sample.noise_floor_db);
@@ -2106,7 +2109,7 @@ class EvidenceStatistics {
       }
       this.emitUnmatchedMotionCapture(timestamp);
       this.expire(timestamp);
-      this.state.updatedAt = this.now(); this.state.error = null; this._dirty = true;
+      this.state.updatedAt = this.now(); this.state.error = null; this._dirty = true; this._dirtyVersion += 1;
       if (this.now() >= this.nextPersistAt)
         this.flushScheduler.request(this, () => { if (!this.closed) void this.persistBackground(); });
     } catch (error) { this.state.error = error.message; }
@@ -2265,6 +2268,7 @@ class EvidenceStatistics {
     }
     const age = finite(prediction.timestamp) ? Math.max(0, timestamp / 1000 - prediction.timestamp) : Infinity;
     pass.cpiAudit ||= [];
+    const prevAuditTs = pass.cpiAudit.length ? pass.cpiAudit[pass.cpiAudit.length - 1].timestamp_ms : -Infinity;
     pass.cpiAudit.push({timestamp_ms: timestamp, timing, observation_coordinates: coordinates,
       prediction_timestamp_s: prediction.timestamp,
       observation_time_offset_s: prediction.provenance?.observation_time_offset_s ?? null,
@@ -2281,7 +2285,10 @@ class EvidenceStatistics {
       detection_doppler_notch_excluded: notchExcluded,
       physical_eligible: physical, detected: Boolean(detectedAssociation),
       stable_tracked: Boolean(trackedAssociation)});
-    pass.cpiAudit.sort((left, right) => left.timestamp_ms - right.timestamp_ms);
+    if (!sortedTimestampArrays.has(pass.cpiAudit) || !(timestamp >= prevAuditTs)) {
+      pass.cpiAudit.sort((left, right) => left.timestamp_ms - right.timestamp_ms);
+      sortedTimestampArrays.add(pass.cpiAudit);
+    }
     pass.cpiAudit = compactCpiAudit(pass.cpiAudit, MAX_CPI_AUDIT);
     // Once a capture has been triggered, retain fresh event-time truth through
     // its full raw-IQ window even if the target crosses a delay/Doppler boundary.
@@ -2292,9 +2299,15 @@ class EvidenceStatistics {
     if (event && age <= span.maxTruthAgeS) {
       if (!Array.isArray(event.truth_samples)) event.truth_samples = [];
       const sample = truthSnapshot(prediction, timestamp);
-      if (event.truth_samples.at(-1)?.timestamp_ms !== timestamp)
+      const prevSampleTs = event.truth_samples.length ?
+        event.truth_samples[event.truth_samples.length - 1]?.timestamp_ms : -Infinity;
+      if (prevSampleTs !== timestamp) {
         event.truth_samples.push(sample);
-      event.truth_samples.sort((left, right) => left.timestamp_ms - right.timestamp_ms);
+        if (!sortedTimestampArrays.has(event.truth_samples) || !(timestamp >= prevSampleTs)) {
+          event.truth_samples.sort((left, right) => left.timestamp_ms - right.timestamp_ms);
+          sortedTimestampArrays.add(event.truth_samples);
+        }
+      }
       if (event.truth_samples.length > MAX_EVENT_TRUTH_SAMPLES)
         event.truth_samples.splice(0, event.truth_samples.length - MAX_EVENT_TRUTH_SAMPLES);
       for (const window of event.capture_windows || []) {
@@ -2526,7 +2539,7 @@ class EvidenceStatistics {
       if (initial) updateLegacyCapture(event, initial);
       else updateLegacyCapture(event, record);
     }
-    this.state.updatedAt = this.now(); this._dirty = true;
+    this.state.updatedAt = this.now(); this._dirty = true; this._dirtyVersion += 1;
     this.persist({background: true});
   }
 
@@ -2574,7 +2587,7 @@ class EvidenceStatistics {
           this.state.captureAdmission.reasons[reason] = (this.state.captureAdmission.reasons[reason] || 0) + 1;
       }
     }
-    this._dirty = true;
+    this._dirty = true; this._dirtyVersion += 1;
     this.persist({background: true});
   }
 
@@ -2619,7 +2632,7 @@ class EvidenceStatistics {
       else if (this.state.passes.length + this.state.passHistory.length >= this._journalThreshold)
         this._journalNeedsRewrite = true;
     }
-    this._finalizedVersion += 1; this._dirty = true;
+    this._finalizedVersion += 1; this._dirty = true; this._dirtyVersion += 1;
   }
 
   archivePass(pass) {
@@ -2700,16 +2713,41 @@ class EvidenceStatistics {
 
   async stringifyStateYielding(targetState = this.state) {
     const yieldTurn = () => new Promise(resolve => setImmediate(resolve));
-    const stringifyArray = async (items, chunk = 48) => {
-      if (!items.length) return '[]';
-      const parts = new Array(items.length);
-      for (let i = 0; i < items.length; ++i) {
-        parts[i] = JSON.stringify(items[i]);
-        if ((i + 1) % chunk === 0 && i + 1 < items.length) await yieldTurn();
+    const stringifyArray = async (snap, chunk = 48) => {
+      if (!snap.length) return '[]';
+      const parts = new Array(snap.length);
+      for (let i = 0; i < snap.length; ++i) {
+        const s = JSON.stringify(snap[i]);
+        parts[i] = s === undefined ? 'null' : s;
+        if ((i + 1) % chunk === 0 && i + 1 < snap.length) await yieldTurn();
       }
       return `[${parts.join(',')}]`;
     };
+    const stringifyEntries = async (kvEntries, chunk = 16) => {
+      if (!kvEntries.length) return '{}';
+      const parts = [];
+      for (let i = 0; i < kvEntries.length; ++i) {
+        const [k, v] = kvEntries[i];
+        if (v !== undefined) {
+          const s = JSON.stringify(v);
+          if (s !== undefined) parts.push(`${JSON.stringify(k)}:${s}`);
+        }
+        if ((i + 1) % chunk === 0 && i + 1 < kvEntries.length) await yieldTurn();
+      }
+      return `{${parts.join(',')}}`;
+    };
+    // Snapshot cross-linked mutable containers synchronously before yielding so
+    // concurrent pass finalization cannot duplicate or drop entries mid-flush.
     const keys = Object.keys(targetState);
+    const snapPasses = Array.isArray(targetState.passes) ? targetState.passes.slice() : null;
+    const snapHistory = Array.isArray(targetState.passHistory) ? targetState.passHistory.slice() : null;
+    const snapEvents = Array.isArray(targetState.eligibilityEvents) ? targetState.eligibilityEvents.slice() : null;
+    const snapActive = targetState.active && typeof targetState.active === 'object' && !Array.isArray(targetState.active) ?
+      Object.entries(targetState.active) : null;
+    const tpObj = targetState.trackPopulation && typeof targetState.trackPopulation === 'object' &&
+      !Array.isArray(targetState.trackPopulation) ? targetState.trackPopulation : null;
+    const snapTp = tpObj ? Object.entries(tpObj).map(([k, v]) =>
+      [k, k === 'tracks' && v && typeof v === 'object' && !Array.isArray(v) ? Object.entries(v) : v]) : null;
     const entries = [];
     for (const key of keys) {
       const value = targetState[key];
@@ -2725,8 +2763,27 @@ class EvidenceStatistics {
           this._sitesJsonCache = {key: cacheKey, ref: value, json: serialized};
           await yieldTurn();
         }
-      } else if ((key === 'passes' || key === 'passHistory') && Array.isArray(value)) {
-        serialized = await stringifyArray(value);
+      } else if (key === 'passes' && snapPasses) {
+        serialized = await stringifyArray(snapPasses);
+        await yieldTurn();
+      } else if (key === 'passHistory' && snapHistory) {
+        serialized = await stringifyArray(snapHistory);
+        await yieldTurn();
+      } else if (key === 'eligibilityEvents' && snapEvents) {
+        serialized = await stringifyArray(snapEvents, 8);
+        await yieldTurn();
+      } else if (key === 'active' && snapActive) {
+        serialized = await stringifyEntries(snapActive, 4);
+        await yieldTurn();
+      } else if (key === 'trackPopulation' && snapTp) {
+        const tpParts = [];
+        for (const [tpKey, tpVal] of snapTp) {
+          if (tpVal === undefined) continue;
+          const s = (tpKey === 'tracks' && Array.isArray(tpVal)) ?
+            await stringifyEntries(tpVal, 32) : JSON.stringify(tpVal);
+          if (s !== undefined) tpParts.push(`${JSON.stringify(tpKey)}:${s}`);
+        }
+        serialized = `{${tpParts.join(',')}}`;
         await yieldTurn();
       } else {
         serialized = JSON.stringify(value);
@@ -2788,6 +2845,7 @@ class EvidenceStatistics {
       return;
     }
     this._persisting = true;
+    const dirtyBefore = this._dirtyVersion;
     try {
       this.preparePersistState();
       let snapshot = this.state;
@@ -2844,7 +2902,8 @@ class EvidenceStatistics {
       await this.fs.promises.rename(temporary, this.filename);
       this.lastPersistAt = this.now();
       this._lastHotSnapshotAt = this.lastPersistAt;
-      this._dirty = false;
+      if (this._dirtyVersion === dirtyBefore) this._dirty = false;
+      else this._persistAgain = true;
       this.nextPersistAt = nextPhase(this.lastPersistAt, this.persistPhase, PERSIST_INTERVAL_MS);
     } catch (error) { this.state.error = error.message; }
     finally {

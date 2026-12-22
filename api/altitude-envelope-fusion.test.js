@@ -167,6 +167,8 @@ for(const latitude of [37.96,38.04,38.10]) for(const longitude of [-78.09,-77.93
 
 assert.equal(intersectionEllipse({transmitter:[1,0,0],excessKm:2},
   {transmitter:[1,0,0],excessKm:2}),null,'Duplicate ellipsoids do not manufacture a finite contour');
+assert.ok(result.position_candidates.every(c => !('_minRx' in c) && !('_minTxCache' in c)),
+  'EnvelopePersistence must not leak internal geometry caches onto published candidates');
 console.log('Two-site geographic altitude-envelope, causal support, and truth-isolation tests passed.');
 console.log(JSON.stringify({synthetic_live_geometry:{envelope_candidates:result.position_candidates.length,
   unconstrained_radius_km:result.position_candidates.map(c=>c.position_envelope.horizontal_radius_km),

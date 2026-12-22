@@ -1353,6 +1353,7 @@ public:
  };
 private:
  friend class ResidentModule;
+ friend struct SharedInputSession;
  friend class ResidentWidebandIngress;
  using F=std::complex<float>;
  using D=std::complex<double>;
