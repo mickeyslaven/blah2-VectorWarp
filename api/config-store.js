@@ -262,6 +262,9 @@ function readConfig(filename, {requiredPlanFile} = {}) {
   // explicit, receipted migration is durably applied.
   if (parsed?.process?.clutter && parsed.process.clutter.followAmbiguity === undefined)
     defaults.process.clutter.followAmbiguity = false;
+  if (parsed?.process?.clutter && parsed.process.clutter.sliding_eca?.enable === undefined &&
+      defaults.process.clutter.sliding_eca)
+    defaults.process.clutter.sliding_eca.enable = false;
   if (parsed?.process?.tracker) {
     const trackerDefaults = trackingProfiles[parsed.process.tracker.profile ?? 'balanced'] || trackingProfiles.balanced;
     if (parsed.process.tracker.profile === undefined) delete defaults.process.tracker.profile;

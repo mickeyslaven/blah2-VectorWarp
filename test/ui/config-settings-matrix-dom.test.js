@@ -399,6 +399,28 @@ async function saveAndAssert(label, expected) {
       change(select, 'off');
       assert.equal(window.fixtureDraft().process.clutter.enable, false);
       assert(settings.textContent.includes('requires clutter removal'));
+      // Verify Off / ECA / Sliding ECA selector and array_eigenbeam disable behavior.
+      change(select, 'eca');
+      assert.equal(window.fixtureDraft().process.clutter.enable, true);
+      assert.equal(window.fixtureDraft().process.clutter.sliding_eca.enable, false);
+      const slidingOpt = [...select.options].find(option => option.value === 'sliding_eca');
+      if (window.fixtureDraft().process.reference_synthesis?.mode === 'array_eigenbeam') {
+        assert.equal(slidingOpt.disabled, true, `${receiver}: Sliding ECA disabled on array_eigenbeam`);
+      } else {
+        assert.equal(slidingOpt.disabled, false, `${receiver}: Sliding ECA enabled on dedicated reference`);
+        change(select, 'sliding_eca');
+        assert.equal(window.fixtureDraft().process.clutter.enable, true);
+        assert.equal(window.fixtureDraft().process.clutter.sliding_eca.enable, true);
+      }
+      // Verify full renderEditor() preserves Sliding ECA tuning & guidance inside Clutter (not stripped by Technical controls).
+      window.fixtureDraft().process.multi_illuminator.enabled = false;
+      window.fixtureDraft().process.clutter.enable = false;
+      window.renderEditor();
+      const rangeWrap = window.document.querySelector('[data-path="process.clutter.followAmbiguity"]').closest('.composite-custom');
+      const ecaDetails = window.document.querySelector('details.clutter-sliding-eca');
+      assert.ok(ecaDetails && ecaDetails.querySelector('.config-hint'), `${receiver}: Sliding ECA guidance survives renderEditor`);
+      assert.equal(rangeWrap.hidden, true, `${receiver}: delay range stays hidden when Off`);
+      assert.equal(ecaDetails.hidden, true, `${receiver}: Sliding ECA tuning stays hidden when Off`);
     }
     console.log('Settings matrix DOM: common, location, network, ADS-B, performance, detector/tracker, and all receiver profiles round-trip locally.');
   } finally { window.close(); }

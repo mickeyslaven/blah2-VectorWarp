@@ -1384,6 +1384,41 @@ for (const base of [coherentFusion, coherentLanes, residentSnapshotReplay]) {
       mutate(invalid);
       assert.equal(validateConfig(invalid).valid, false, 'invalid DSP clutter/reference config must fail closed');
     }
+    // Sliding ECA notices: array_eigenbeam skip notice + CA-CFAR overlap notice, plus dormant subfield gating.
+    const arrayEca = clone(mcValid);
+    arrayEca.process.clutter.sliding_eca = {enable: true, min_lag: -4, max_lag: 4, window_ms: 25, step_ms: 2.5, diagonal_loading: 0.001};
+    const arrayEcaRes = validateConfig(arrayEca);
+    assert.equal(arrayEcaRes.valid, true, arrayEcaRes.errors.join('; '));
+    assert.ok(arrayEcaRes.notices.some(n => n.field === 'process.clutter.enable' && /array_eigenbeam/.test(n.message)),
+      'array_eigenbeam with sliding_eca.enable should emit a skip notice on process.clutter.enable');
+    const dedicatedEca = configurationForReceiver('Usrp');
+    dedicatedEca.process.clutter.sliding_eca = {enable: true, min_lag: -4, max_lag: 4, window_ms: 25, step_ms: 2.5, diagonal_loading: 0.001};
+    dedicatedEca.process.detection.minDelay = 5;
+    const cfarRes = validateConfig(dedicatedEca);
+    assert.equal(cfarRes.valid, true, cfarRes.errors.join('; '));
+    assert.ok(cfarRes.notices.some(n => n.field === 'process.detection.minDelay' && /13/.test(n.message)),
+      'sliding_eca overlapping CA-CFAR left training window should emit minDelay notice');
+    // Multi-rate lane scaling: 2 MS/s ref with 200 kS/s lane scales minDelay=13 down to 2 lane bins (< 4+1+1+1=7).
+    const scaledEca = clone(dedicatedEca);
+    scaledEca.capture.fs = 200000;
+    scaledEca.process.detection.minDelay = 13;
+    const scaledRes = validateConfig(scaledEca);
+    assert.equal(scaledRes.valid, true, scaledRes.errors.join('; '));
+    assert.ok(scaledRes.notices.some(n => n.field === 'process.detection.minDelay' && /70/.test(n.message)),
+      'scaled lane CA-CFAR overlap must be computed on lane samples and converted back to reference bins');
+    const dormantEca = configurationForReceiver('Usrp');
+    dormantEca.process.clutter.sliding_eca = {enable: false, min_lag: -20, max_lag: 20, window_ms: 10, step_ms: 25};
+    assert.equal(validateConfig(dormantEca).valid, true, 'dormant sliding_eca subfields match native C++ ignore semantics');
+    // Malformed drafts with sliding_eca.enable=true must fail validation cleanly without throwing.
+    for (const mutate of [
+      v => { v.process.ambiguity.delayMax = null; },
+      v => { v.capture.fs = 2000000.5; },
+      v => { v.process.detection.nGuard = 120; v.capture.fs = 2400000; }
+    ]) {
+      const broken = clone(dedicatedEca);
+      mutate(broken);
+      assert.equal(validateConfig(broken).valid, false, 'malformed sliding_eca draft returns validation errors instead of throwing');
+    }
   }
   for (const mutate of [
     v => { v.process.multi_illuminator.multi_channel_coherent = 'bad'; },

@@ -9,7 +9,7 @@ const {classifyAdsbSource, SOURCE_CHOICES} = require('./adsb-discovery');
 const {recordErrors} = require('../html/js/kraken_geometry');
 const {evaluateKrakenArray} = require('./kraken-array');
 const {effectiveDelayConfig, temporalConfirmationErrors, channelizerStandards, networkIqEndpoint,
-  channelizerPreview, trackingProfiles} = require('../html/js/config_profiles');
+  channelizerPreview, trackingProfiles, slidingEcaCfarAdvice} = require('../html/js/config_profiles');
 const {processingCapabilities, residentReferenceCompatible, regularSurveillancePolygon,
   residentRouteRequested, residentCausalHybridEligible, residentCanonicalFixedShape, experimentalSettingSupport,
   waveformReferenceCapability} = require('../html/js/processing_capabilities');
@@ -1424,24 +1424,26 @@ function validateConfig(config, baseline = null, options = {}) {
     } else {
       const eca = clutter.sliding_eca;
       if (eca.enable !== undefined) boolean(eca.enable, 'process.clutter.sliding_eca.enable');
-      const minLag = eca.min_lag === undefined ? -4 : number(eca.min_lag, 'process.clutter.sliding_eca.min_lag');
-      const maxLag = eca.max_lag === undefined ? 4 : number(eca.max_lag, 'process.clutter.sliding_eca.max_lag');
-      if (minLag !== null && maxLag !== null) {
-        if (!Number.isInteger(minLag) || !Number.isInteger(maxLag))
-          errors.push('process.clutter.sliding_eca min_lag and max_lag must be integers');
-        else if (minLag > maxLag || maxLag - minLag + 1 > 16 || Math.abs(minLag) > 64 || Math.abs(maxLag) > 64)
-          errors.push('process.clutter.sliding_eca lag span must be 1–16 taps within ±64 samples');
-      }
-      const winMs = eca.window_ms === undefined ? 25 : number(eca.window_ms, 'process.clutter.sliding_eca.window_ms');
-      const stepMs = eca.step_ms === undefined ? 2.5 : number(eca.step_ms, 'process.clutter.sliding_eca.step_ms');
-      if (winMs !== null && (!(winMs > 0) || winMs > 1000))
-        errors.push('process.clutter.sliding_eca.window_ms must be in (0, 1000]');
-      if (stepMs !== null && winMs !== null && (!(stepMs > 0) || stepMs > winMs))
-        errors.push('process.clutter.sliding_eca.step_ms must be in (0, window_ms]');
-      if (eca.diagonal_loading !== undefined) {
-        const loading = number(eca.diagonal_loading, 'process.clutter.sliding_eca.diagonal_loading');
-        if (loading !== null && (loading < 0 || loading > 1))
-          errors.push('process.clutter.sliding_eca.diagonal_loading must be in [0, 1]');
+      if (clutter.enable === true && eca.enable === true) {
+        const minLag = eca.min_lag === undefined ? -4 : number(eca.min_lag, 'process.clutter.sliding_eca.min_lag');
+        const maxLag = eca.max_lag === undefined ? 4 : number(eca.max_lag, 'process.clutter.sliding_eca.max_lag');
+        if (minLag !== null && maxLag !== null) {
+          if (!Number.isInteger(minLag) || !Number.isInteger(maxLag))
+            errors.push('process.clutter.sliding_eca min_lag and max_lag must be integers');
+          else if (minLag > maxLag || maxLag - minLag + 1 > 16 || Math.abs(minLag) > 64 || Math.abs(maxLag) > 64)
+            errors.push('process.clutter.sliding_eca lag span must be 1–16 taps within ±64 samples');
+        }
+        const winMs = eca.window_ms === undefined ? 25 : number(eca.window_ms, 'process.clutter.sliding_eca.window_ms');
+        const stepMs = eca.step_ms === undefined ? 2.5 : number(eca.step_ms, 'process.clutter.sliding_eca.step_ms');
+        if (winMs !== null && (!(winMs > 0) || winMs > 1000))
+          errors.push('process.clutter.sliding_eca.window_ms must be in (0, 1000]');
+        if (stepMs !== null && winMs !== null && (!(stepMs > 0) || stepMs > winMs))
+          errors.push('process.clutter.sliding_eca.step_ms must be in (0, window_ms]');
+        if (eca.diagonal_loading !== undefined) {
+          const loading = number(eca.diagonal_loading, 'process.clutter.sliding_eca.diagonal_loading');
+          if (loading !== null && (loading < 0 || loading > 1))
+            errors.push('process.clutter.sliding_eca.diagonal_loading must be in [0, 1]');
+        }
       }
     }
   }
@@ -1451,19 +1453,21 @@ function validateConfig(config, baseline = null, options = {}) {
     } else {
       const cd = clutter.sparse_eca_cd;
       if (cd.enable !== undefined) boolean(cd.enable, 'process.clutter.sparse_eca_cd.enable');
-      const minLag = cd.min_lag === undefined ? 9 : number(cd.min_lag, 'process.clutter.sparse_eca_cd.min_lag');
-      const maxLag = cd.max_lag === undefined ? 400 : number(cd.max_lag, 'process.clutter.sparse_eca_cd.max_lag');
-      if (minLag !== null && maxLag !== null && Number.isInteger(minLag) && Number.isInteger(maxLag)) {
-        if (minLag > maxLag || Math.abs(minLag) > 65536 || Math.abs(maxLag) > 65536)
-          errors.push('process.clutter.sparse_eca_cd min_lag must not exceed max_lag within ±65536 samples');
+      if (clutter.enable === true && cd.enable === true) {
+        const minLag = cd.min_lag === undefined ? 9 : number(cd.min_lag, 'process.clutter.sparse_eca_cd.min_lag');
+        const maxLag = cd.max_lag === undefined ? 400 : number(cd.max_lag, 'process.clutter.sparse_eca_cd.max_lag');
+        if (minLag !== null && maxLag !== null && Number.isInteger(minLag) && Number.isInteger(maxLag)) {
+          if (minLag > maxLag || Math.abs(minLag) > 65536 || Math.abs(maxLag) > 65536)
+            errors.push('process.clutter.sparse_eca_cd min_lag must not exceed max_lag within ±65536 samples');
+        }
+        if (cd.max_lags !== undefined) number(cd.max_lags, 'process.clutter.sparse_eca_cd.max_lags');
+        if (cd.doppler_half_span_bins !== undefined)
+          number(cd.doppler_half_span_bins, 'process.clutter.sparse_eca_cd.doppler_half_span_bins');
+        if (cd.diagonal_loading !== undefined)
+          number(cd.diagonal_loading, 'process.clutter.sparse_eca_cd.diagonal_loading');
+        if (cd.min_ridge_to_median_ratio !== undefined)
+          number(cd.min_ridge_to_median_ratio, 'process.clutter.sparse_eca_cd.min_ridge_to_median_ratio');
       }
-      if (cd.max_lags !== undefined) number(cd.max_lags, 'process.clutter.sparse_eca_cd.max_lags');
-      if (cd.doppler_half_span_bins !== undefined)
-        number(cd.doppler_half_span_bins, 'process.clutter.sparse_eca_cd.doppler_half_span_bins');
-      if (cd.diagonal_loading !== undefined)
-        number(cd.diagonal_loading, 'process.clutter.sparse_eca_cd.diagonal_loading');
-      if (cd.min_ridge_to_median_ratio !== undefined)
-        number(cd.min_ridge_to_median_ratio, 'process.clutter.sparse_eca_cd.min_ridge_to_median_ratio');
     }
   }
   if (clutter.ofdm_reference !== undefined) {
@@ -1472,32 +1476,34 @@ function validateConfig(config, baseline = null, options = {}) {
     } else {
       const ofdm = clutter.ofdm_reference;
       if (ofdm.enable !== undefined) boolean(ofdm.enable, 'process.clutter.ofdm_reference.enable');
-      if (ofdm.occupied_bandwidth_hz !== undefined)
-        number(ofdm.occupied_bandwidth_hz, 'process.clutter.ofdm_reference.occupied_bandwidth_hz');
-      const fftSize = ofdm.block_fft_size === undefined ? 8192 :
-        number(ofdm.block_fft_size, 'process.clutter.ofdm_reference.block_fft_size');
-      if (ofdm.block_fft_size !== undefined)
-        oneOf(ofdm.block_fft_size, 'process.clutter.ofdm_reference.block_fft_size');
-      if (ofdm.reciprocal_regularization !== undefined)
-        number(ofdm.reciprocal_regularization, 'process.clutter.ofdm_reference.reciprocal_regularization');
-      if (ofdm.max_spectral_boost_db !== undefined)
-        number(ofdm.max_spectral_boost_db, 'process.clutter.ofdm_reference.max_spectral_boost_db');
-      if (ofdm.local_median_bandwidth_hz !== undefined)
-        number(ofdm.local_median_bandwidth_hz, 'process.clutter.ofdm_reference.local_median_bandwidth_hz');
-      if (ofdm.equalize_reference_for_eca !== undefined)
-        boolean(ofdm.equalize_reference_for_eca, 'process.clutter.ofdm_reference.equalize_reference_for_eca');
-      const minMp = ofdm.min_multipath_delay_bins === undefined ? 6 :
-        number(ofdm.min_multipath_delay_bins, 'process.clutter.ofdm_reference.min_multipath_delay_bins');
-      const maxMp = ofdm.max_multipath_delay_bins === undefined ? 64 :
-        number(ofdm.max_multipath_delay_bins, 'process.clutter.ofdm_reference.max_multipath_delay_bins');
-      if (minMp !== null && maxMp !== null && Number.isInteger(minMp) && Number.isInteger(maxMp) &&
-          maxMp > 0 && maxMp < minMp)
-        errors.push('process.clutter.ofdm_reference max_multipath_delay_bins must be 0 or at least min_multipath_delay_bins');
-      if (fftSize !== null && maxMp !== null && Number.isInteger(fftSize) && Number.isInteger(maxMp) &&
-          maxMp >= fftSize / 2)
-        errors.push('process.clutter.ofdm_reference max_multipath_delay_bins must be smaller than block_fft_size / 2');
-      if (ofdm.eca_deconv_regularization !== undefined)
-        number(ofdm.eca_deconv_regularization, 'process.clutter.ofdm_reference.eca_deconv_regularization');
+      if (ofdm.enable === true) {
+        if (ofdm.occupied_bandwidth_hz !== undefined)
+          number(ofdm.occupied_bandwidth_hz, 'process.clutter.ofdm_reference.occupied_bandwidth_hz');
+        const fftSize = ofdm.block_fft_size === undefined ? 8192 :
+          number(ofdm.block_fft_size, 'process.clutter.ofdm_reference.block_fft_size');
+        if (ofdm.block_fft_size !== undefined)
+          oneOf(ofdm.block_fft_size, 'process.clutter.ofdm_reference.block_fft_size');
+        if (ofdm.reciprocal_regularization !== undefined)
+          number(ofdm.reciprocal_regularization, 'process.clutter.ofdm_reference.reciprocal_regularization');
+        if (ofdm.max_spectral_boost_db !== undefined)
+          number(ofdm.max_spectral_boost_db, 'process.clutter.ofdm_reference.max_spectral_boost_db');
+        if (ofdm.local_median_bandwidth_hz !== undefined)
+          number(ofdm.local_median_bandwidth_hz, 'process.clutter.ofdm_reference.local_median_bandwidth_hz');
+        if (ofdm.equalize_reference_for_eca !== undefined)
+          boolean(ofdm.equalize_reference_for_eca, 'process.clutter.ofdm_reference.equalize_reference_for_eca');
+        const minMp = ofdm.min_multipath_delay_bins === undefined ? 6 :
+          number(ofdm.min_multipath_delay_bins, 'process.clutter.ofdm_reference.min_multipath_delay_bins');
+        const maxMp = ofdm.max_multipath_delay_bins === undefined ? 64 :
+          number(ofdm.max_multipath_delay_bins, 'process.clutter.ofdm_reference.max_multipath_delay_bins');
+        if (minMp !== null && maxMp !== null && Number.isInteger(minMp) && Number.isInteger(maxMp) &&
+            maxMp > 0 && maxMp < minMp)
+          errors.push('process.clutter.ofdm_reference max_multipath_delay_bins must be 0 or at least min_multipath_delay_bins');
+        if (fftSize !== null && maxMp !== null && Number.isInteger(fftSize) && Number.isInteger(maxMp) &&
+            maxMp >= fftSize / 2)
+          errors.push('process.clutter.ofdm_reference max_multipath_delay_bins must be smaller than block_fft_size / 2');
+        if (ofdm.eca_deconv_regularization !== undefined)
+          number(ofdm.eca_deconv_regularization, 'process.clutter.ofdm_reference.eca_deconv_regularization');
+      }
     }
   }
   // Once the physical receiver is bypassed, validate processing against the
@@ -1514,6 +1520,14 @@ function validateConfig(config, baseline = null, options = {}) {
   if (capabilities.referenceMode === 'array_eigenbeam' &&
       !capabilities.coherent)
     errors.push(`array_eigenbeam reference synthesis unavailable: ${capabilities.referenceConstruction.reason}`);
+  if (capabilities.referenceMode === 'array_eigenbeam' && clutter.enable === true) {
+    if (clutter.sliding_eca?.enable === true)
+      advise('process.clutter.enable',
+        'Sliding ECA is skipped while reference_synthesis.mode is array_eigenbeam; use a dedicated reference channel or select ECA.');
+    if (clutter.sparse_eca_cd?.enable === true)
+      advise('process.clutter.sparse_eca_cd.enable',
+        'Sparse ECA-CD is skipped while reference_synthesis.mode is array_eigenbeam; use a dedicated reference channel.');
+  }
   for (const [stage, settings] of [['surveillance', processConfig.surveillance_fusion],
     ['bearing', processConfig.bearing]]) {
     if (settings?.manifold_file === undefined) continue;
@@ -1537,6 +1551,13 @@ function validateConfig(config, baseline = null, options = {}) {
   number(detection.nCentroid, 'process.detection.nCentroid');
   number(detection.minDelay, 'process.detection.minDelay');
   number(detection.minDoppler, 'process.detection.minDoppler');
+  if (clutter.enable === true && clutter.sliding_eca?.enable === true &&
+      capabilities.referenceMode !== 'array_eigenbeam' && detection.enable === true) {
+    const cfar = slidingEcaCfarAdvice(root);
+    if (cfar.overlaps)
+      advise('process.detection.minDelay',
+        `Sliding ECA notches lags through ${cfar.maxLag}; raise process.detection.minDelay to at least ${cfar.requiredRefMinDelay} to avoid CA-CFAR training-cell false-alarm inflation.`);
+  }
   let trackBeforeDetect = null;
   if (detection.track_before_detect !== undefined) {
     trackBeforeDetect = requireObject(detection.track_before_detect,

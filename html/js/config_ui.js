@@ -118,34 +118,115 @@ function renderClutterSettings() {
   const {details, body} = compositeGroup('Clutter removal',
     'Remove the stationary direct path and fixed multipath before detection.');
   details.open = true;
+  const clutter = activeConfig.process.clutter || {};
+  const arrayReference = activeConfig.process?.reference_synthesis?.mode === 'array_eigenbeam';
+  const currentAlgorithm = configProfiles.clutterAlgorithm(activeConfig);
+  const currentRangeMode = configProfiles.clutterRangeMode(activeConfig);
   const custom = document.createElement('div'); custom.className = 'config-fields composite-custom';
-  const select = selectInput([
-    {value: 'off', label: 'Off'},
+
+  const rangeSelect = selectInput([
     {value: 'automatic', label: 'Automatic (match the radar range)'},
     {value: 'custom', label: 'Custom filter range'}
-  ], configProfiles.clutterMode(activeConfig), value => {
+  ], currentRangeMode, value => {
+    applyComposite(config => {
+      configProfiles.applyClutterRangeMode(config, value);
+    });
+    custom.hidden = configProfiles.clutterAlgorithm(activeConfig) === 'off' || value !== 'custom';
+    if (value === 'custom') renderEditor();
+    else refreshSettingsFilter();
+  });
+  const rangeField = compositeField('Filter delay range',
+    'Automatic follows the complete delay map. Custom is only for installations that must limit cancellation.',
+    rangeSelect, 'process.clutter.followAmbiguity');
+
+  const rangeContainer = document.createElement('div');
+  rangeContainer.className = 'config-fields composite-custom';
+  rangeContainer.appendChild(rangeField);
+
+  const ecaDefaults = {enable: false, min_lag: -4, max_lag: 4, window_ms: 25, step_ms: 2.5, diagonal_loading: 0.001};
+  const ecaState = {...ecaDefaults, ...(clutter.sliding_eca && typeof clutter.sliding_eca === 'object' ? clutter.sliding_eca : {})};
+  const ecaTuning = document.createElement('details');
+  ecaTuning.className = 'config-group composite-custom clutter-sliding-eca';
+  ecaTuning.hidden = currentAlgorithm !== 'sliding_eca';
+  const ecaSummary = document.createElement('summary'); ecaSummary.textContent = 'Sliding ECA tuning';
+  const ecaFields = document.createElement('div'); ecaFields.className = 'config-fields';
+  ecaTuning.append(ecaSummary, ecaFields);
+  const ecaGuidance = document.createElement('p');
+  ecaGuidance.className = 'config-hint';
+  const updateEcaGuidance = () => {
+    const advice = configProfiles.slidingEcaCfarAdvice(activeConfig);
+    ecaGuidance.textContent =
+      `Short-delay Sliding ECA carves an approximate ±${advice.halfHz} Hz half-width (±${advice.nullHz} Hz first null) Doppler notch over [min_lag..max_lag]. ` +
+      `To prevent CA-CFAR false-alarm inflation near the notch, keep Detection minDelay ≥ ${advice.requiredRefMinDelay} bins (or increase window_ms to narrow the notch).`;
+  };
+  updateEcaGuidance();
+  ecaFields.appendChild(ecaGuidance);
+  for (const key of ['min_lag', 'max_lag', 'window_ms', 'step_ms', 'diagonal_loading'])
+    ecaFields.appendChild(field(ecaState[key], ['process', 'clutter', 'sliding_eca', key]));
+  ecaFields.addEventListener('change', updateEcaGuidance);
+  ecaFields.addEventListener('input', updateEcaGuidance);
+
+  const select = selectInput([
+    {value: 'off', label: 'Off'},
+    {value: 'eca', label: 'ECA (Wiener-Hopf delay cancellation)'},
+    {value: 'sliding_eca', label: 'Sliding ECA (short-delay ECA-S + Wiener-Hopf)'}
+  ], currentAlgorithm, value => {
     if (select.selectedOptions[0]?.disabled) return;
     applyComposite(config => {
-      configProfiles.applyClutterMode(config, value);
+      configProfiles.applyClutterAlgorithm(config, value);
       if (value === 'off') configProfiles.cleanupDisabledFeatureDependents(config.process,
         {replay: config.capture?.replay?.state === true});
     });
-    custom.hidden = value !== 'custom';
+    const isArrayRef = activeConfig.process?.reference_synthesis?.mode === 'array_eigenbeam';
+    const slidingOpt = [...select.options].find(option => option.value === 'sliding_eca');
+    if (slidingOpt && isArrayRef && value !== 'sliding_eca') slidingOpt.disabled = true;
+    rangeContainer.hidden = value === 'off';
+    custom.hidden = value === 'off' || configProfiles.clutterRangeMode(activeConfig) !== 'custom';
+    ecaTuning.hidden = value !== 'sliding_eca';
+    if (value === 'sliding_eca') updateEcaGuidance();
+    refreshSettingsFilter();
   });
   if (activeConfig.process.multi_illuminator?.enabled === true) {
     const off = [...select.options].find(option => option.value === 'off');
     off.disabled = true;
     off.title = 'Multi-illuminator processing requires clutter removal before detection.';
   }
+  if (arrayReference) {
+    const sliding = [...select.options].find(option => option.value === 'sliding_eca');
+    if (currentAlgorithm !== 'sliding_eca') sliding.disabled = true;
+    sliding.title = 'Sliding ECA requires a dedicated reference channel (not array_eigenbeam).';
+  }
   body.appendChild(compositeField('Clutter removal',
     (activeConfig.process.multi_illuminator?.enabled === true ?
       'Multi-illuminator processing requires clutter removal. ' : '') +
-      'Automatic follows the complete delay map. Custom is only for installations that must limit cancellation.',
+      'ECA removes stationary 0 Hz direct-path and multipath clutter across the filter delay range. ' +
+      'Sliding ECA adds a short-delay time-varying pass (±500 / window_ms Hz Doppler notch) for slowly varying direct-path clutter.' +
+      (arrayReference ? ' Sliding ECA requires a dedicated reference channel.' : ''),
     select, 'process.clutter.enable'));
-  custom.append(field(activeConfig.process.clutter.delayMin, ['process', 'clutter', 'delayMin']),
-    field(activeConfig.process.clutter.delayMax, ['process', 'clutter', 'delayMax']));
-  custom.hidden = configProfiles.clutterMode(activeConfig) !== 'custom';
-  body.appendChild(custom); return details;
+
+  rangeContainer.hidden = currentAlgorithm === 'off';
+  body.appendChild(rangeContainer);
+  custom.append(field(clutter.delayMin, ['process', 'clutter', 'delayMin']),
+    field(clutter.delayMax, ['process', 'clutter', 'delayMax']));
+  custom.hidden = currentAlgorithm === 'off' || currentRangeMode !== 'custom';
+  body.appendChild(custom);
+  body.appendChild(ecaTuning);
+
+  const extraClutterKeys = ['atsc_remod_clutter_reference', 'atsc_remod_blank_syncs',
+    'atsc_remod_whiten', 'atsc_remod_whitening_reg'];
+  const hasAdvancedClutter = clutter.sparse_eca_cd !== undefined || clutter.ofdm_reference !== undefined ||
+    extraClutterKeys.some(key => clutter[key] !== undefined);
+  if (hasAdvancedClutter) {
+    const {details: advDetails, fields: advFields} = compositeTuning('Advanced clutter & waveform conditioning');
+    for (const key of extraClutterKeys)
+      if (clutter[key] !== undefined) advFields.appendChild(field(clutter[key], ['process', 'clutter', key]));
+    if (clutter.sparse_eca_cd && typeof clutter.sparse_eca_cd === 'object')
+      advFields.appendChild(group('sparse_eca_cd', clutter.sparse_eca_cd, ['process', 'clutter'], false));
+    if (clutter.ofdm_reference && typeof clutter.ofdm_reference === 'object')
+      advFields.appendChild(group('ofdm_reference', clutter.ofdm_reference, ['process', 'clutter'], false));
+    body.appendChild(advDetails);
+  }
+  return details;
 }
 
 function renderDetectionSettings() {
@@ -192,7 +273,9 @@ function delayBinDescription(path, value, description, config = activeConfig) {
     const kmPerBin = 299792.458 / rate;
     const oneWay = path === 'process.ambiguity.delayMax' && bins > 0 ?
       ` (~${(bins * kmPerBin / 2).toFixed(1)} km one-way)` : '';
-    return `${description} ${bins} bins ≈ ${(bins * kmPerBin).toFixed(1)} km bistatic excess path${oneWay} (${kmPerBin.toFixed(3)} km/bin at ${(rate / 1e6).toFixed(3)} MS/s).`;
+    const exclusive = path === 'process.clutter.delayMax' ?
+      ` (exclusive endpoint; cancels through bin ${bins - 1})` : '';
+    return `${description} ${bins} bins ≈ ${(bins * kmPerBin).toFixed(1)} km bistatic excess path${oneWay}${exclusive} (${kmPerBin.toFixed(3)} km/bin at ${(rate / 1e6).toFixed(3)} MS/s).`;
   }
   return `${description} ${delaySampleDescription(config)}`;
 }
@@ -320,11 +403,11 @@ function renderTrackerSettings() {
     'Turn repeated detections into persistent tracks without changing detector sensitivity.');
   details.open = true;
   body.appendChild(field(tracker.enable, ['process', 'tracker', 'enable']));
-  body.appendChild(field(tracker.profile ?? 'permissive', ['process', 'tracker', 'profile']));
+  body.appendChild(field(tracker.profile ?? 'balanced', ['process', 'tracker', 'profile']));
   const {details: tuning, fields} = compositeTuning('Track confirmation and lifetime');
   for (const key of ['M', 'N', 'min_snr_db', 'maxAcc', 'acceleration_model']) {
     const val = (key === 'min_snr_db' && tracker.profile === undefined && tracker.initiate?.min_snr_db === undefined)
-      ? 7 : tracker.initiate?.[key];
+      ? configProfiles.trackingProfiles.balanced.minSnrDb : tracker.initiate?.[key];
     if (val !== undefined) fields.appendChild(field(val, ['process', 'tracker', 'initiate', key]));
   }
   fields.appendChild(field(tracker.delete, ['process', 'tracker', 'delete']));
@@ -408,7 +491,7 @@ const PRIMARY_SETTING_PATHS = new Set([
   'capture.device.bandwidthNumber', 'capture.device.agcSetPoint',
   'capture.device.gain', 'capture.device.gain_lna',
   'capture.device.gain_vga', 'process.data.cpi',
-  'process.clutter.enable', 'process.detection.enable', 'process.detection.pfa',
+  'process.clutter.enable', 'process.clutter.followAmbiguity', 'process.detection.enable', 'process.detection.pfa',
   'process.detection.minDelay', 'process.detection.minDoppler',
   'process.detection.integration_cpis', 'process.tracker.enable',
   'process.tracker.profile', 'process.performance.acceleration',
@@ -432,7 +515,7 @@ function experimentalSettingPath(path) {
 }
 
 function exposeLegacyTrackerProfile(config) {
-  // Legacy configurations omitting tracker.profile are behaviorally permissive.
+  // Legacy configurations omitting tracker.profile default to balanced in config-store.
   // Render that default in renderTrackerSettings() without mutating activeConfig
   // on load so display-only saves still match the on-disk config.
   return config;
@@ -743,7 +826,10 @@ function metadata(path, receiverType = activeConfig?.capture?.device?.type, fiel
 function setValue(path, value) {
   applyComposite(() => {
     let target = activeConfig;
-    path.slice(0, -1).forEach(key => { target = target[key]; });
+    path.slice(0, -1).forEach(key => {
+      if (!target[key] || typeof target[key] !== 'object') target[key] = {};
+      target = target[key];
+    });
     target[path[path.length - 1]] = value;
     const dotted = path.join('.');
     if (value === undefined && (/^capture\.replay\.(recording|acquisition)_sha256$/.test(dotted) ||
@@ -2427,7 +2513,16 @@ function makeGeometryEditor() {
   if (receiverInvalidatedGeometry)
     geometryEditor?.invalidate(activeConfig.capture?.device?.array_geometry);
   const editor = geometryEditor.render(document, activeConfig, rebuild => {
-    if (rebuild) refreshGeometryEditor();
+    if (rebuild) {
+      refreshGeometryEditor();
+      const sel = document.querySelector('.config-field[data-path="process.clutter.enable"] select');
+      const opt = sel && [...sel.options].find(o => o.value === 'sliding_eca');
+      if (opt) {
+        const isArr = activeConfig.process?.reference_synthesis?.mode === 'array_eigenbeam';
+        opt.disabled = isArr && sel.value !== 'sliding_eca';
+        opt.title = isArr ? 'Sliding ECA requires a dedicated reference channel (not array_eigenbeam).' : '';
+      }
+    }
     scheduleValidation();
   }, () => Boolean(capabilities.editable && !configurationBusy()),
   (_count, previousCount) => normalizeKrakenChannels(activeConfig, previousCount), available.topology);
@@ -2964,11 +3059,12 @@ function makeSettingsFilter(tabs, panels, activate) {
     let visible = 0;
     for (const field of fields) {
       const path = field.dataset.path || '';
+      const modeHidden = Boolean(field.closest('.composite-custom[hidden]'));
       const matchesText = !query || `${path} ${field.textContent}`.toLowerCase().includes(query);
       const matchesEdit = !settingsEditedOnly || settingEdited(path);
-      field.hidden = !(matchesText && matchesEdit);
+      field.hidden = modeHidden || !(matchesText && matchesEdit);
       field.classList.toggle('config-field-edited', settingEdited(path));
-      field.classList.toggle('settings-search-match', Boolean(query && matchesText && matchesEdit));
+      field.classList.toggle('settings-search-match', Boolean(!modeHidden && query && matchesText && matchesEdit));
       if (!field.hidden) visible += 1;
     }
     const groups = [...panels.querySelectorAll('[data-config-group]')].reverse();

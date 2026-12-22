@@ -32805,6 +32805,290 @@
           3388
         ]
       }
+    },
+    {
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          2539684,
+          2542429
+        ],
+        "context_characters:build-release/contracts": [
+          503362,
+          503558
+        ],
+        "context_characters:configuration-data": [
+          20007,
+          20008
+        ],
+        "context_characters:configuration-policy": [
+          287637,
+          293648
+        ],
+        "context_characters:evidence-api/contracts": [
+          188613,
+          193085
+        ],
+        "context_characters:installation/contracts": [
+          302676,
+          303987
+        ],
+        "context_characters:native-ambiguity/contracts": [
+          1357834,
+          1357889
+        ],
+        "context_characters:native-clutter": [
+          140249,
+          140466
+        ],
+        "context_characters:native-pipeline": [
+          444628,
+          447211
+        ],
+        "context_characters:native-pipeline/contracts": [
+          1181166,
+          1181221
+        ],
+        "context_characters:operational-tools/contracts": [
+          1232116,
+          1232149
+        ],
+        "context_characters:production": [
+          12778408,
+          12793001
+        ],
+        "context_characters:qualified-private-gpu/contracts": [
+          411176,
+          411231
+        ],
+        "context_characters:receiver-control-api/contracts": [
+          49564,
+          49759
+        ],
+        "context_characters:recording-api/contracts": [
+          60422,
+          60617
+        ],
+        "context_characters:replay-evidence-tools/contracts": [
+          331639,
+          332950
+        ],
+        "context_characters:runtime-api/contracts": [
+          1322318,
+          1328296
+        ],
+        "context_characters:ui-presentation/contracts": [
+          863299,
+          873552
+        ],
+        "context_characters:ui-settings": [
+          370128,
+          375909
+        ],
+        "context_characters:ui-settings/contracts": [
+          64450,
+          68922
+        ],
+        "context_characters:ui-shared/contracts": [
+          30784,
+          35256
+        ],
+        "context_lines:build-integration/contracts": [
+          51519,
+          51571
+        ],
+        "context_lines:build-release/contracts": [
+          10275,
+          10278
+        ],
+        "context_lines:configuration-policy": [
+          4103,
+          4219
+        ],
+        "context_lines:evidence-api/contracts": [
+          3343,
+          3435
+        ],
+        "context_lines:installation/contracts": [
+          5100,
+          5121
+        ],
+        "context_lines:native-ambiguity/contracts": [
+          24635,
+          24637
+        ],
+        "context_lines:native-clutter": [
+          3379,
+          3383
+        ],
+        "context_lines:native-pipeline": [
+          8443,
+          8493
+        ],
+        "context_lines:native-pipeline/contracts": [
+          24464,
+          24466
+        ],
+        "context_lines:production": [
+          243994,
+          244260
+        ],
+        "context_lines:qualified-private-gpu/contracts": [
+          8541,
+          8543
+        ],
+        "context_lines:receiver-control-api/contracts": [
+          852,
+          855
+        ],
+        "context_lines:recording-api/contracts": [
+          1002,
+          1005
+        ],
+        "context_lines:replay-evidence-tools/contracts": [
+          6041,
+          6062
+        ],
+        "context_lines:runtime-api/contracts": [
+          23479,
+          23595
+        ],
+        "context_lines:ui-presentation/contracts": [
+          13688,
+          13876
+        ],
+        "context_lines:ui-settings": [
+          6152,
+          6248
+        ],
+        "context_lines:ui-settings/contracts": [
+          1078,
+          1170
+        ],
+        "context_lines:ui-shared/contracts": [
+          544,
+          636
+        ],
+        "context_tokens:build-integration/contracts": [
+          619760,
+          620369
+        ],
+        "context_tokens:build-release/contracts": [
+          120073,
+          120120
+        ],
+        "context_tokens:configuration-policy": [
+          68909,
+          70303
+        ],
+        "context_tokens:evidence-api/contracts": [
+          46925,
+          47968
+        ],
+        "context_tokens:installation/contracts": [
+          70704,
+          70990
+        ],
+        "context_tokens:native-ambiguity/contracts": [
+          336823,
+          336833
+        ],
+        "context_tokens:native-clutter": [
+          37337,
+          37393
+        ],
+        "context_tokens:native-pipeline": [
+          89542,
+          90105
+        ],
+        "context_tokens:native-pipeline/contracts": [
+          291682,
+          291692
+        ],
+        "context_tokens:operational-tools/contracts": [
+          293986,
+          294004
+        ],
+        "context_tokens:production": [
+          3204109,
+          3207489
+        ],
+        "context_tokens:qualified-private-gpu/contracts": [
+          111000,
+          111010
+        ],
+        "context_tokens:receiver-control-api/contracts": [
+          11731,
+          11778
+        ],
+        "context_tokens:recording-api/contracts": [
+          14087,
+          14134
+        ],
+        "context_tokens:replay-evidence-tools/contracts": [
+          79828,
+          80114
+        ],
+        "context_tokens:runtime-api/contracts": [
+          317216,
+          318592
+        ],
+        "context_tokens:ui-presentation/contracts": [
+          227311,
+          229721
+        ],
+        "context_tokens:ui-settings": [
+          93133,
+          94500
+        ],
+        "context_tokens:ui-settings/contracts": [
+          15489,
+          16532
+        ],
+        "context_tokens:ui-shared/contracts": [
+          7363,
+          8406
+        ],
+        "lines:api": [
+          42071,
+          42095
+        ],
+        "lines:html": [
+          18448,
+          18636
+        ],
+        "lines:src": [
+          107073,
+          107127
+        ],
+        "oversized_bytes:api/config-manager.js": [
+          135881,
+          137192
+        ],
+        "oversized_bytes:html/js/config_ui.js": [
+          235894,
+          241680
+        ],
+        "oversized_bytes:src/process/pipeline/CanonicalRadar.cpp": [
+          335511,
+          338094
+        ],
+        "oversized_lines:api/config-manager.js": [
+          2167,
+          2188
+        ],
+        "oversized_lines:html/js/config_ui.js": [
+          4234,
+          4330
+        ],
+        "oversized_lines:src/process/pipeline/CanonicalRadar.cpp": [
+          6253,
+          6303
+        ]
+      },
+      "cleanup_plan": "Keep exact ceilings and unit/DOM regression coverage across all receiver profiles.",
+      "owner": "Carbon-reviewed clutter/ECA selector and settings bug fixes, 2026-12-22",
+      "purpose": "Expose explicit Off / ECA / Sliding ECA clutter selector, delay-range and Sliding ECA tuning controls inside composite-custom containers, fix omitted sliding_eca readConfig default injection, fix Automatic-to-Custom delayMax off-by-one, align tracker profile fallback, emit rate-scaled CA-CFAR overlap and array_eigenbeam notices, and aggregate multi-channel SlidingEca linear power and median metrics.",
+      "rejected_reuse": "Overloading the single clutter dropdown cannot express orthogonal Off / ECA / Sliding ECA algorithm choice and Automatic / Custom delay range; shared slidingEcaCfarAdvice avoids duplicating lane-rate scaling across API and UI; SlidingEcaMetrics records exact linear mean powers for multi-channel aggregation."
     }
   ]
 }
