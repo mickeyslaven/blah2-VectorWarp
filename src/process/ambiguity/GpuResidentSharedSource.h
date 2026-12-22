@@ -59,6 +59,12 @@ public:
 };
 using CreateSharedSource=SharedSourceBackend*(*)(unsigned,const wideband_gpu::Config*,const char*);
 using SharedSourceFactory=std::function<std::unique_ptr<SharedSourceBackend>(const wideband_gpu::Config&,const std::string&)>;
+// Optional capability, separate from the installed SharedSourceBackend ABI.
+class SharedSourceRoleBinding {
+public:
+ virtual ~SharedSourceRoleBinding()=default;
+ virtual void bindLaneInputOrder(size_t lane,const std::vector<uint32_t>& physical)=0;
+};
 class SharedSource {
 public:
  // Exclusive writable view over the shared-source raw IPC mapping.
@@ -175,6 +181,8 @@ public:
 
  virtual ~SharedSource()=default;
  virtual std::unique_ptr<Session> createLane(const Config&,const GpuProcessOptions&)=0;
+ virtual bool supportsRoleBinding()const noexcept=0;
+ virtual void bindLaneInputOrder(size_t lane,const std::vector<uint32_t>& physical)=0;
  virtual wideband_gpu::Dispatch pushRaw(const wideband_gpu::Backend::InputView&,uint64_t first,uint64_t epoch)=0;
  virtual RawSlotLease acquireRawSlot(uint32_t samples,uint32_t channels)=0;
  virtual wideband_gpu::Dispatch commitRawSlot(RawSlotLease&& lease,uint64_t first,uint64_t epoch)=0;

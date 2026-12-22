@@ -44,6 +44,7 @@ public:
     const std::vector<const std::deque<std::complex<double>>*>& input,
     uint64_t firstInputSample);
   void reset();
+  void bindAutomaticInputRoles(const std::vector<IlluminatorDefinition>& selected);
 
   const std::vector<IlluminatorDefinition>& definitions() const
   { return definitions_; }
@@ -52,6 +53,7 @@ public:
   StageTiming last_stage_timing() const;
 
 private:
+  bool inputStarted_ = false;
   uint64_t captureCenterHz_ = 0;
   uint32_t captureRateHz_ = 0;
   std::size_t channelCount_ = 0;

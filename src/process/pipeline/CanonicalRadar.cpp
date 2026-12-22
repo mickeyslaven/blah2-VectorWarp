@@ -337,6 +337,7 @@ struct RadarBank::Context
   bool fullResidentCanonical = false;
   std::optional<resident::Coordinator::Publication> residentProducts;
   std::shared_ptr<const resident::Config> residentConfiguration;
+  std::vector<uint32_t> physicalByResidentSlot;
   std::optional<RadarFrame::ResidentDiagnostics> residentDiagnostics;
   std::unique_ptr<SpectrumAnalyser> referenceSpectrumAnalyser;
   std::string referenceSpectrum;
@@ -2458,6 +2459,11 @@ struct RadarBank::Context
         if (!residentConfiguration->coherent.enabled && (nativeObserver || config.advanced.coherentIntegration.enabled || config.multiChannelCoherent.enabled || residentConfiguration->replay.maxBytes)) {
           const auto pilotStart = CostClock::now();
           if (const auto anchor = residentFrontend->observedAnchor()) {
+            const auto physical = physicalByResidentSlot.empty() ? anchor->inputSlot :
+              physicalByResidentSlot.at(anchor->inputSlot);
+            if (physical != (config.arrayReference ? config.surveillanceChannels.front() :
+                config.referenceChannel))
+              throw std::runtime_error("Resident anchor differs from the selected physical reference");
             directPathPilot = anchor->pilot;
           } else if (residentFrontend->hasReferenceObserver()) {
             const auto observed = residentFrontend->observedReference();
@@ -4165,6 +4171,71 @@ void RadarBank::prepareStartup()
     std::cerr << mccConfigReceipt() << '\n';
   }
   startupPrepared_ = true;
+}
+
+bool RadarBank::tryBindAutomaticInputRoles(
+  const std::vector<iq::SignalDefinition>& illuminators)
+{
+  if (!startupPrepared_ || inputStarted_ || illuminators.size() != contexts_.size())
+    throw std::logic_error("Automatic lane roles must be bound before radar input");
+  std::vector<std::vector<uint32_t>> orders(contexts_.size());
+  for (std::size_t i = 0; i < contexts_.size(); ++i) {
+    const auto& lane = illuminators[i];
+    const auto& context = *contexts_[i];
+    if (!lane.automaticInputRoles || !lane.hasInputRoles) continue;
+    const auto& old = context.config;
+    if (lane.referenceChannel == old.referenceChannel &&
+        lane.surveillanceChannels == old.surveillanceChannels) continue;
+    if (old.arrayReference || old.coherentFusion || old.advanced.residentDiagnostics ||
+        old.surveillanceChannels.size() + 1 != channelCount_ ||
+        lane.surveillanceChannels.size() != old.surveillanceChannels.size() ||
+        (context.residentConfiguration && !old.sharedCaptureSource) ||
+        (old.sharedCaptureSource && !old.sharedCaptureSource->supportsRoleBinding()))
+      return false;
+    const auto& prepared = context.definition;
+    if (!prepared.automaticInputRoles || prepared.hasInputRoles ||
+        lane.id != prepared.id || lane.standard != prepared.standard ||
+        lane.atscReferenceMode != prepared.atscReferenceMode ||
+        lane.transmitterLocation != prepared.transmitterLocation ||
+        lane.detectionManifoldFile != prepared.detectionManifoldFile ||
+        lane.bearingManifoldFile != prepared.bearingManifoldFile ||
+        !prepared.frontendPlan || !lane.frontendPlan ||
+        prepared.frontendPlan->sourceCenterHz() != lane.frontendPlan->sourceCenterHz() ||
+        prepared.frontendPlan->isChannelized() != lane.frontendPlan->isChannelized())
+      throw std::invalid_argument("Only automatic channel roles may change after preparation");
+    prepared.frontendPlan->validate(captureRateHz_, channelCount_, lane);
+    lane.frontendPlan->validate(captureRateHz_, channelCount_, lane);
+    lane.frontendPlan->validateRoles({lane.referenceChannel}, lane.surveillanceChannels);
+    auto& order = orders[i];
+    order.resize(channelCount_);
+    order.at(old.referenceChannel) = lane.referenceChannel;
+    for (std::size_t s = 0; s < lane.surveillanceChannels.size(); ++s)
+      order.at(old.surveillanceChannels[s]) = lane.surveillanceChannels[s];
+    std::vector<bool> seen(channelCount_);
+    for (const auto ch : order) {
+      if (ch >= channelCount_ || seen[ch])
+        throw std::invalid_argument("Automatic lane roles must partition physical channels");
+      seen[ch] = true;
+    }
+  }
+  for (std::size_t i = 0; i < contexts_.size(); ++i) {
+    if (orders[i].empty()) continue;
+    auto& context = *contexts_[i];
+    const auto& lane = illuminators[i];
+    if (context.config.sharedCaptureSource) {
+      context.config.sharedCaptureSource->bindLaneInputOrder(i, orders[i]);
+      context.physicalByResidentSlot = std::move(orders[i]);
+    }
+    context.config.referenceChannel = lane.referenceChannel;
+    context.config.surveillanceChannels = lane.surveillanceChannels;
+    for (std::size_t s = 0; s < lane.surveillanceChannels.size(); ++s)
+      context.channels[s] = context.ownedChannels[lane.surveillanceChannels[s]].get();
+    context.definition.hasInputRoles = true;
+    context.definition.referenceChannel = lane.referenceChannel;
+    context.definition.surveillanceChannels = lane.surveillanceChannels;
+    context.definition.frontendPlan = lane.frontendPlan;
+  }
+  return true;
 }
 
 std::string RadarBank::mccConfigReceipt() const

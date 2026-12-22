@@ -1054,6 +1054,7 @@ public:
   // Complete lane DSP qualification without capturing or publishing samples.
   // Must be called before process(); a repeated pre-input call is harmless.
   void prepareStartup();
+  bool tryBindAutomaticInputRoles(const std::vector<iq::SignalDefinition>& illuminators);
   // Install before input. Absent observers perform no allocation or copying.
   void setNativeCafObserver(NativeCafObserver observer);
   void setQualificationObserver(std::shared_ptr<qualification_observer::Observer> observer);

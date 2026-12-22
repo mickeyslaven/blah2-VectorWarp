@@ -243,8 +243,8 @@ void validateEvidence(const Config& c,const Packet& p,ConstBytes ready,ConstByte
  readyReader.zeros(evidence::ready::whitening+evidence::ready::whiteningBytes,
    evidence::ready::bytes-(evidence::ready::whitening+evidence::ready::whiteningBytes));
  if(c.coherent.enabled) require(a.anchor.computed,"Resident source anchor capability differs");
- if(a.anchor.computed) require(a.anchor.physicalChannel==(c.reference.mode==ReferenceMode::capturedArray?
-   c.surveillanceChannels.front():c.reference.channels.front()),"Resident source anchor physical channel differs");
+ if(a.anchor.computed) require(a.anchor.inputSlot==(c.reference.mode==ReferenceMode::capturedArray?
+   c.surveillanceChannels.front():c.reference.channels.front()),"Resident source anchor input slot differs");
  identity(ready,c,p,Phase::referenceReady,48);
  cpu(sub(ready,1088,288),c);
  validateDevice(c,device);

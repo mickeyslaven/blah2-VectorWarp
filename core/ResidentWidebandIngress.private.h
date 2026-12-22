@@ -46,7 +46,7 @@ void main(){
  gpu_reference::CommandOwner command_;
  uint64_t epoch_=0,first_=0,end_=0,blockCount_=0,uploadedBytes_=0;
  uint32_t completedLaneMask_=0;
- bool started_=false,poisoned_=false;
+ bool started_=false,poisoned_=false,inputStarted_=false;
  void begin(){
   check(vkResetCommandBuffer(command_.command,0),"wideband lane command reset");
   VkCommandBufferBeginInfo info{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -104,6 +104,13 @@ public:
   command_.allocate();
  }
  const wideband_gpu::Config& config()const{return frontend_->config();}
+ // Raw samples and FIR history stay in physical order. Route the gather
+ // into prepared slots before either sliding ECA or direct promotion.
+ void bindLaneInputOrder(size_t index,const std::vector<uint32_t>& physical){
+  if(inputStarted_||poisoned_)
+   throw std::invalid_argument("Cannot bind wideband channels after capture");
+  frontend_->bindRingChannels(index,physical);
+ }
  uint64_t rawUploadedBytes()const{return uploadedBytes_;}
  uint64_t rawBlockCount()const{return blockCount_;}
  uint64_t sourceLastEnd()const{return end_;}
@@ -149,7 +156,7 @@ public:
     lane.end=next;copiedLanes|=1u<<index;
    }
    if(!started_)first_=first;
-   started_=true;epoch_=epoch;end_=first+samples.samples;
+   inputStarted_=started_=true;epoch_=epoch;end_=first+samples.samples;
    completedLaneMask_=copiedLanes;
    ++blockCount_;uploadedBytes_+=rawBytes;
   }catch(...){poisoned_=true;throw;}

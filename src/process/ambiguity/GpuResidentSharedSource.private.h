@@ -4,7 +4,9 @@
 namespace shared_source {
 constexpr uint32_t magic=0x56575331;
 constexpr size_t header=sharedSourceHeaderBytes;
-enum class Command:uint32_t{ready=1,join=2,push=3,reset=4,quit=5};
+// The ready message's count is a capability mask. Older workers send zero.
+constexpr uint32_t roleBindingCapability=1u;
+enum class Command:uint32_t{ready=1,join=2,push=3,reset=4,quit=5,bindRoles=6};
 struct Message {
  uint32_t tag=magic; Command command=Command::ready;
  uint64_t sequence=0,first=0,epoch=0;
@@ -161,7 +163,8 @@ class Group final:public SharedSource{
  std::shared_ptr<RawSlotControl> leaseControl_;
  uint8_t* mappingBase_=nullptr;
  size_t joined_=0;uint64_t sequence_=0;
- bool started_=false,rawAckPending_=false;uint64_t epoch_=0,next_=0;
+ bool started_=false,rawAckPending_=false,inputStarted_=false,roleBinding_=false;
+ std::array<bool,wideband_gpu::maxLanes> bound_{};uint64_t epoch_=0,next_=0;
  void invalidateLease(bool close){
   if(!leaseControl_)return;
   std::lock_guard<std::mutex> lock(leaseControl_->mutex);
@@ -193,7 +196,8 @@ class Group final:public SharedSource{
    const uint64_t tSend0=timed?vw_trace::nowNs():0u;
    send(child_->fd(),m,fds);
    const uint64_t tSend1=timed?vw_trace::nowNs():0u;
-   const auto ack=receive(child_->fd(),Clock::now()+std::chrono::milliseconds(options_.frameMs));
+   const auto ack=receive(child_->fd(),Clock::now()+std::chrono::milliseconds(
+     !inputStarted_&&m.command==Command::reset?options_.startupMs:options_.frameMs));
    const uint64_t tAck1=timed?vw_trace::nowNs():0u;
    if(sendNsOut)*sendNsOut=tSend1-tSend0;
    if(ackWaitNsOut)*ackWaitNsOut=tAck1-tSend1;
@@ -210,6 +214,7 @@ public:
    [&](uint8_t* data,uint64_t size){initialize({data,size_t(size)},c,device);},device);
   const auto hello=receive(child_->fd(),Clock::now()+std::chrono::milliseconds(options_.startupMs));
   wire::require(hello.command==Command::ready&&!hello.sequence,"Shared source initialization failed");
+  roleBinding_=(hello.count&roleBindingCapability)!=0;
   mappingBase_=child_->data();
   leaseControl_->mappingKeepAlive=child_->detachMapping();
   leaseControl_->base=reinterpret_cast<std::complex<float>*>(mappingBase_+rawOffset(c));
@@ -239,6 +244,23 @@ public:
    Message m;m.command=Command::join;m.lane=uint32_t(joined_);
    const Fds fds{socket,memory};exchange(m,&fds);});
   ++joined_;return session;
+ }
+ bool supportsRoleBinding()const noexcept override{return roleBinding_;}
+ void bindLaneInputOrder(size_t lane,const std::vector<uint32_t>& physical)override{
+  std::lock_guard<std::mutex> opLock(opMutex_);
+  const auto& c=plan_.config();
+  wire::require(roleBinding_&&!inputStarted_&&!hasActiveLease()&&joined_==c.lanes.size()&&
+   lane<joined_&&!bound_[lane]&&physical.size()==c.channels,"Shared source role binding is outside startup");
+  Message m;m.command=Command::bindRoles;m.lane=uint32_t(lane);
+  uint32_t seen=0;
+  for(uint32_t slot=0;slot<c.channels;++slot){
+   const uint32_t ch=physical[slot];
+   wire::require(ch<c.channels&&!(seen&(1u<<ch)),"Invalid shared source physical channel order");
+   seen|=1u<<ch;
+   m.count|=ch<<(4u*slot);
+  }
+  exchange(m);
+  bound_[lane]=true;
  }
  RawSlotLease acquireRawSlot(uint32_t samples,uint32_t channels)override{
   std::lock_guard<std::mutex> opLock(opMutex_);
@@ -294,7 +316,7 @@ public:
    vw_trace::recordParentPushRaw(seq,first,expectedSamples,expectedChannels,
     uint64_t(expectedSamples)*8u*uint64_t(expectedChannels),tStart,0u,sendNs,ackWaitNs,tEnd);
   }
-  started_=true;next_=first+expectedSamples;epoch_=epoch;
+  inputStarted_=started_=true;next_=first+expectedSamples;epoch_=epoch;
   consumed.release();
   return output;
  }
@@ -337,7 +359,7 @@ public:
    vw_trace::recordParentPushRaw(seq,first,uint32_t(input.samples),uint32_t(input.channels.size()),
     uint64_t(bytes)*uint64_t(input.channels.size()),tStart,fillNs,sendNs,ackWaitNs,tEnd);
   }
-  started_=true;next_=first+input.samples;epoch_=epoch;return output;
+  inputStarted_=started_=true;next_=first+input.samples;epoch_=epoch;return output;
  }
  void reset()override{
   std::lock_guard<std::mutex> opLock(opMutex_);
@@ -388,7 +410,11 @@ int runSharedSourceWorker(const SharedSourceFactory& factory){
   const auto* data=static_cast<const uint8_t*>(address);std::string device;
   const auto c=decode({data,bytes},device);wideband_gpu::Plan validate(c);
   backend=factory(c,device);wire::require(bool(backend),"Shared source module rejected configuration");
-  send(3,Message{});uint64_t sequence=0,epoch=0,next=0;bool started=false;
+  auto* binding=dynamic_cast<SharedSourceRoleBinding*>(backend.get());
+  Message ready;
+  if(binding)ready.count=roleBindingCapability;
+  send(3,ready);uint64_t sequence=0,epoch=0,next=0;bool started=false,inputStarted=false;
+  std::array<bool,wideband_gpu::maxLanes> bound{};
   result.assign(c.lanes.size(),-1);lanes.reserve(c.lanes.size());
   for(;;){
    const bool traceOn=vw_trace::enabled();
@@ -412,6 +438,17 @@ int runSharedSourceWorker(const SharedSourceFactory& factory){
       return backend->createLane(i,cfg,mapping);},sock,mem,&submission,&failed);
     });
     rights={-1,-1};
+   }else if(m.command==Command::bindRoles){
+    std::unique_lock<std::mutex> lock(submission);
+    wire::require(!failed.load(),"Shared source failed before role binding");
+    wire::require(rights[0]<0&&!inputStarted&&lanes.size()==c.lanes.size()&&
+     m.lane<lanes.size()&&!bound[m.lane]&&!m.first&&!m.epoch&&!(uint64_t(m.count)>>(4u*c.channels)),
+     "Invalid shared source role binding");
+    wire::require(binding,"Shared source module does not support role binding");
+    std::vector<uint32_t> physical;
+    for(uint32_t slot=0;slot<c.channels;++slot)physical.push_back((m.count>>(4u*slot))&15u);
+    binding->bindLaneInputOrder(m.lane,physical);
+    bound[m.lane]=true;
    }else{
     wire::require(rights[0]<0&&!m.lane,"Unexpected shared source lane attachment");
     if(m.command==Command::quit){
@@ -442,7 +479,7 @@ int runSharedSourceWorker(const SharedSourceFactory& factory){
       const uint64_t tPush0=traceOp?vw_trace::nowNs():0u;
       backend->pushRaw(input,m.first,m.epoch);
       if(traceOp)pushRawNs=vw_trace::nowNs()-tPush0;
-      started=true;next=m.first+m.count;epoch=m.epoch;
+      inputStarted=started=true;next=m.first+m.count;epoch=m.epoch;
      }
      lock.unlock();
      if(traceOp)tUnlock=vw_trace::nowNs();

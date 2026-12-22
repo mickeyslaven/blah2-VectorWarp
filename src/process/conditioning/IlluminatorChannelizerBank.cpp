@@ -509,6 +509,7 @@ std::vector<IlluminatorOutput> IlluminatorChannelizerBank::process(
   const std::vector<std::vector<std::complex<float>>>& input,
   uint64_t firstInputSample)
 {
+  inputStarted_ = true;
   return process_bank(input, firstInputSample, shared_.get(),
     definitions_, channelizers_, executor_.get(),
     [](const auto& channel) { return &channel; });
@@ -518,9 +519,40 @@ std::vector<IlluminatorOutput> IlluminatorChannelizerBank::process(
   const std::vector<const std::deque<std::complex<double>>*>& input,
   uint64_t firstInputSample)
 {
+  inputStarted_ = true;
   return process_bank(input, firstInputSample, shared_.get(),
     definitions_, channelizers_, executor_.get(),
     [](const auto* channel) { return channel; });
+}
+
+void IlluminatorChannelizerBank::bindAutomaticInputRoles(
+  const std::vector<IlluminatorDefinition>& selected)
+{
+  if (inputStarted_ || selected.size() != definitions_.size())
+    throw std::logic_error("Channelizer roles must be bound before input");
+  // FIR taps, frequency translation and output order are role independent.
+  // Validate against the original extraction and only update channel labels.
+  for (std::size_t i = 0; i < definitions_.size(); ++i) {
+    const auto& original = definitions_[i];
+    const auto& lane = selected[i];
+    if (!lane.automaticInputRoles || !lane.hasInputRoles) continue;
+    if (!original.automaticInputRoles || original.hasInputRoles ||
+        original.id != lane.id || !lane.frontendPlan ||
+        lane.frontendPlan->sourceCenterHz() != captureCenterHz_ ||
+        !lane.frontendPlan->isChannelized())
+      throw std::invalid_argument("Invalid channelizer role update");
+    lane.frontendPlan->validate(captureRateHz_, channelCount_, original);
+    lane.frontendPlan->validateRoles({lane.referenceChannel}, lane.surveillanceChannels);
+  }
+  for (std::size_t i = 0; i < definitions_.size(); ++i) {
+    const auto& lane = selected[i];
+    if (!lane.automaticInputRoles || !lane.hasInputRoles) continue;
+    auto& original = definitions_[i];
+    original.hasInputRoles = true;
+    original.referenceChannel = lane.referenceChannel;
+    original.surveillanceChannels = lane.surveillanceChannels;
+    original.frontendPlan = lane.frontendPlan;
+  }
 }
 
 void IlluminatorChannelizerBank::reset()

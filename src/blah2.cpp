@@ -3023,6 +3023,8 @@ try
   // exercises tracking too, then discards all learned signal/temporal state.
   std::cout << "[Startup] preparing DSP before capture source=synthetic publish=0\n";
   multiRadar->prepareStartup();
+  if (multiSharedSource && automaticRolesPending)
+    multiSharedSource->reset(); // Allocate role-independent wideband ingress before capture.
   if (STOP_SIGNAL) return 0;
   // Admission is capability based and occurs only after the resident backend
   // has completed numerical qualification.  A failed qualification must keep
@@ -3881,7 +3883,6 @@ try
             if(bearingManifoldCalibration)
               blah2::bearing_manifold::validateActualGains(*bearingManifoldCalibration,surveillanceGainDb);
           }
-          // A role change can retire this CPI without publishing it. Keep its clock local.
           const uint64_t dequeueUs = captureStartUs ? captureStartUs : current_time_us();
           auto eventTime = capture->requires_kraken_time_provenance() ?
             blah2::kraken_event_time_unavailable() :
@@ -4084,73 +4085,84 @@ try
             automaticRolesPending = false;
             if (anyRoleChanged) {
               if (multiSpectrumPublisher) multiSpectrumPublisher->invalidateEpoch();
-              std::cout << "[AutomaticInputRoles] rebinding pipeline for dynamically selected reference channels\n";
-              std::atomic<bool> rebindDone{false};
-              std::thread rebindDrain;
-              const bool drainLiveDuringRebind = !state && !pairedQueueWasActive;
-              if (drainLiveDuringRebind) {
-                rebindDrain = std::thread([&] {
-                  std::vector<std::complex<float>> discardFloat;
-                  while (!rebindDone.load(std::memory_order_acquire)) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-                    BufferLocks locks(captureBuffers);
-                    std::size_t minSamples = std::numeric_limits<std::size_t>::max();
-                    for (std::size_t ch = 0; ch < captureChannelCount; ++ch) {
-                      if (nativeFloatGpuCapture) {
-                        auto blocks = captureBuffers[ch]->take_float_blocks();
-                        pendingFloatCapture[ch].push(std::move(blocks));
-                        minSamples = std::min(minSamples, pendingFloatCapture[ch].size());
-                      } else {
-                        auto chunk = captureBuffers[ch]->take_all();
-                        pendingCapture[ch].push(std::move(chunk));
-                        minSamples = std::min(minSamples, pendingCapture[ch].size());
-                      }
-                    }
-                    const std::size_t dropCount = (minSamples / nSamples) * nSamples;
-                    if (dropCount > 0) {
+              refreshFrontendPlans();
+              if (multiRadar->tryBindAutomaticInputRoles(illuminatorDefinitions)) {
+                // Host channelization, including GPU failover, emits physical
+                // planes unchanged and must name the same selected frontend.
+                if (multiChannelizer)
+                  multiChannelizer->bindAutomaticInputRoles(illuminatorDefinitions);
+                std::cout << "[AutomaticInputRoles] bound physical channels in prepared radar lanes\n";
+              } else {
+                // A resident lane without shared ingress can require a full
+                // rebuild. Preserve bounded live draining and loss accounting.
+                std::cout << "[AutomaticInputRoles] rebinding pipeline for dynamically selected reference channels\n";
+                std::atomic<bool> rebindDone{false};
+                std::thread rebindDrain;
+                const bool drainLiveDuringRebind = !state && !pairedQueueWasActive;
+                if (drainLiveDuringRebind) {
+                  rebindDrain = std::thread([&] {
+                    std::vector<std::complex<float>> discardFloat;
+                    while (!rebindDone.load(std::memory_order_acquire)) {
+                      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                      BufferLocks locks(captureBuffers);
+                      std::size_t minSamples = std::numeric_limits<std::size_t>::max();
                       for (std::size_t ch = 0; ch < captureChannelCount; ++ch) {
                         if (nativeFloatGpuCapture) {
-                          for (std::size_t rem = dropCount; rem >= nSamples; rem -= nSamples)
-                            pendingFloatCapture[ch].take(nSamples, discardFloat);
+                          auto blocks = captureBuffers[ch]->take_float_blocks();
+                          pendingFloatCapture[ch].push(std::move(blocks));
+                          minSamples = std::min(minSamples, pendingFloatCapture[ch].size());
                         } else {
-                          (void)pendingCapture[ch].take(dropCount);
+                          auto chunk = captureBuffers[ch]->take_all();
+                          pendingCapture[ch].push(std::move(chunk));
+                          minSamples = std::min(minSamples, pendingCapture[ch].size());
                         }
-                        consumerBoundaryDiscarded[ch] += dropCount;
+                      }
+                      const std::size_t dropCount = (minSamples / nSamples) * nSamples;
+                      if (dropCount > 0) {
+                        for (std::size_t ch = 0; ch < captureChannelCount; ++ch) {
+                          if (nativeFloatGpuCapture) {
+                            for (std::size_t rem = dropCount; rem >= nSamples; rem -= nSamples)
+                              pendingFloatCapture[ch].take(nSamples, discardFloat);
+                          } else {
+                            (void)pendingCapture[ch].take(dropCount);
+                          }
+                          consumerBoundaryDiscarded[ch] += dropCount;
+                        }
+                      }
+                      for (std::size_t ch = 0; ch < captureChannelCount; ++ch) {
+                        const uint64_t retained = nativeFloatGpuCapture ?
+                          pendingFloatCapture[ch].size() : pendingCapture[ch].size();
+                        captureBuffers[ch]->set_capacity_unlocked(
+                          retained < captureBufferSamples ?
+                            captureBufferSamples - static_cast<uint32_t>(retained) : 0);
                       }
                     }
-                    for (std::size_t ch = 0; ch < captureChannelCount; ++ch) {
-                      const uint64_t retained = nativeFloatGpuCapture ?
-                        pendingFloatCapture[ch].size() : pendingCapture[ch].size();
-                      captureBuffers[ch]->set_capacity_unlocked(
-                        retained < captureBufferSamples ?
-                          captureBufferSamples - static_cast<uint32_t>(retained) : 0);
-                    }
-                  }
-                });
-              }
-              {
-                struct JoinDrain {
-                  std::atomic<bool>& done;
-                  std::thread& worker;
-                  ~JoinDrain() {
-                    done.store(true, std::memory_order_release);
-                    if (worker.joinable()) worker.join();
-                  }
-                } drainGuard{rebindDone, rebindDrain};
-                buildMultiPipeline(true);
-              }
-              multiPendingPublication.reset();
-              multiPipelineDelayed = !replayQualificationActive && multiGpuChannelizer &&
-                multiGpuChannelizer->supportsSplitFrame();
-              if (drainLiveDuringRebind) {
-                retireOwnedCpi();
-                for (std::size_t ch = 0; ch < captureChannelCount; ++ch) {
-                  consumerBoundaryDiscarded[ch] += consumerClaimedSamples[ch];
-                  consumerClaimedSamples[ch] = 0;
+                  });
                 }
-                timing->set_capture_discard_accounting(
-                  consumerBoundaryDiscarded, consumerStopDiscarded);
-                continue;
+                {
+                  struct JoinDrain {
+                    std::atomic<bool>& done;
+                    std::thread& worker;
+                    ~JoinDrain() {
+                      done.store(true, std::memory_order_release);
+                      if (worker.joinable()) worker.join();
+                    }
+                  } drainGuard{rebindDone, rebindDrain};
+                  buildMultiPipeline(true);
+                }
+                multiPendingPublication.reset();
+                multiPipelineDelayed = !replayQualificationActive && multiGpuChannelizer &&
+                  multiGpuChannelizer->supportsSplitFrame();
+                if (drainLiveDuringRebind) {
+                  retireOwnedCpi();
+                  for (std::size_t ch = 0; ch < captureChannelCount; ++ch) {
+                    consumerBoundaryDiscarded[ch] += consumerClaimedSamples[ch];
+                    consumerClaimedSamples[ch] = 0;
+                  }
+                  timing->set_capture_discard_accounting(
+                    consumerBoundaryDiscarded, consumerStopDiscarded);
+                  continue;
+                }
               }
             }
           }
