@@ -155,6 +155,54 @@ try {
     nullLane.process.multi_illuminator = {enabled: true, illuminators: [null]};
     assert.doesNotThrow(() => validateConfig(nullLane), 'null illuminator entry must not crash validateConfig');
     assert.equal(validateConfig(nullLane).valid, false);
+
+    // array_eigenbeam intentionally skips OFDM conditioning in CanonicalRadar.cpp:680,814;
+    // it must emit a notice rather than blocking startup even under gpu-resident mode.
+    const eigenOfdm = configurationForReceiver('Kraken');
+    eigenOfdm.process.performance = {acceleration: 'gpu-resident', surveillance_workers: 2, fft_threads: 1};
+    eigenOfdm.process.reference_synthesis = {...eigenOfdm.process.reference_synthesis, mode: 'array_eigenbeam', channels: [0, 1, 2, 3, 4]};
+    eigenOfdm.process.clutter.ofdm_reference = {enable: true, occupied_bandwidth_hz: 2200000, block_fft_size: 32768, equalize_reference_for_eca: false};
+    const eigenRes = validateConfig(eigenOfdm);
+    assert.equal(eigenRes.valid, true, `gpu-resident array_eigenbeam + ofdm_reference must stay valid: ${eigenRes.errors.join('; ')}`);
+    assert.ok(eigenRes.notices.some(n => n.field === 'process.clutter.ofdm_reference.enable'), 'array_eigenbeam + ofdm_reference must emit skip notice');
+
+    // Dedicated-reference gpu-resident OFDM must still reject block_fft_size > 16384.
+    const dedicatedOfdmBadFft = configurationForReceiver('Usrp');
+    dedicatedOfdmBadFft.process.performance = {acceleration: 'gpu-resident'};
+    dedicatedOfdmBadFft.process.clutter.ofdm_reference = {enable: true, occupied_bandwidth_hz: 2200000, block_fft_size: 32768};
+    assert.equal(validateConfig(dedicatedOfdmBadFft).valid, false, 'dedicated-reference gpu-resident OFDM must reject block_fft_size > 16384');
+
+    // Dedicated-reference multi_illuminator where ALL enabled lanes are ATSC-1.0 conditioned
+    // skips ofdmConditioner in CanonicalRadar.cpp:680-681, so block_fft_size 32768 stays valid.
+    const atscOnlyOfdm = configurationForReceiver('Usrp');
+    atscOnlyOfdm.capture.fs = 6000000;
+    atscOnlyOfdm.capture.fc = 539000000;
+    atscOnlyOfdm.process.performance = {acceleration: 'gpu-resident'};
+    atscOnlyOfdm.process.clutter.ofdm_reference = {enable: true, occupied_bandwidth_hz: 2200000, block_fft_size: 32768};
+    atscOnlyOfdm.process.multi_illuminator = {enabled: true, illuminators: [{
+      id: 'atsc-1', enabled: true, standard: 'ATSC-1.0', frequency_hz: 539000000,
+      occupied_bandwidth_hz: 5380000, output_sample_rate_hz: 6000000,
+      transmitter: {name: 'TX1', latitude: 38.9, longitude: -77.0, altitude: 200}
+    }]};
+    assert.equal(validateConfig(atscOnlyOfdm).valid, true, `ATSC-1.0-only multi_illuminator must skip resident OFDM FFT cap: ${validateConfig(atscOnlyOfdm).errors.join('; ')}`);
+
+    // array_eigenbeam top-level with a per-lane manual role override sets arrayReference=false
+    // in CanonicalRadar.cpp:138-150, so non-ATSC lanes must still reject resident block_fft_size > 16384.
+    const eigenManualOverride = configurationForReceiver('Kraken');
+    eigenManualOverride.capture.fs = 2400000;
+    eigenManualOverride.capture.fc = 539000000;
+    eigenManualOverride.process.performance = {acceleration: 'gpu-resident', surveillance_workers: 2, fft_threads: 1};
+    eigenManualOverride.process.reference_synthesis = {...eigenManualOverride.process.reference_synthesis, mode: 'array_eigenbeam', channels: [0, 1, 2, 3, 4]};
+    eigenManualOverride.process.clutter.ofdm_reference = {enable: true, occupied_bandwidth_hz: 2200000, block_fft_size: 32768};
+    eigenManualOverride.process.multi_illuminator = {enabled: true, illuminators: [{
+      id: 'manual-lane', enabled: true, standard: 'DVB-T', frequency_hz: 539000000,
+      occupied_bandwidth_hz: 2000000, output_sample_rate_hz: 2400000,
+      reference_channel: 0, surveillance_channels: [1, 2, 3, 4],
+      transmitter: {name: 'TX1', latitude: 38.9, longitude: -77.0, altitude: 200}
+    }]};
+    const overrideRes = validateConfig(eigenManualOverride);
+    assert.equal(overrideRes.valid, false, 'array_eigenbeam with manual per-lane roles must reject resident OFDM block_fft_size > 16384');
+    assert.equal(overrideRes.notices.some(n => n.field === 'process.clutter.ofdm_reference.enable'), false, 'manual per-lane roles must not emit false OFDM skip notice');
   }
 
   console.log('Config omission invariants, display-only preservation, fuzz resilience, and C++ parity passed.');

@@ -33169,6 +33169,86 @@
           6303
         ]
       }
+    },
+    {
+      "owner": "Carbon PR #243 OFDM array_eigenbeam per-lane parity fix, 2026-12-22",
+      "purpose": "Match CanonicalRadar.cpp per-lane OFDM conditioning admission (array_eigenbeam skip notice, ATSC-1.0 lane exclusion, and manual per-lane input-role override) in api/config-manager.js with regression coverage in api/config-omission-invariants.test.js.",
+      "rejected_reuse": "Reuses existing multi_illuminator lane fields and advise() notice path in api/config-manager.js rather than introducing a duplicate lane parser.",
+      "cleanup_plan": "Keep exact ceilings and permanent per-lane OFDM regression coverage in api/config-omission-invariants.test.js.",
+      "changes": {
+        "lines:api": [
+          42233,
+          42247
+        ],
+        "oversized_bytes:api/config-manager.js": [
+          139475,
+          140554
+        ],
+        "oversized_lines:api/config-manager.js": [
+          2221,
+          2235
+        ],
+        "context_characters:configuration-policy": [
+          302867,
+          303946
+        ],
+        "context_characters:installation/contracts": [
+          306908,
+          307987
+        ],
+        "context_characters:production": [
+          12805817,
+          12806659
+        ],
+        "context_characters:replay-evidence-tools/contracts": [
+          335325,
+          336404
+        ],
+        "context_characters:runtime-api/contracts": [
+          1336828,
+          1337907
+        ],
+        "context_lines:configuration-policy": [
+          4368,
+          4382
+        ],
+        "context_lines:installation/contracts": [
+          5161,
+          5175
+        ],
+        "context_lines:production": [
+          244470,
+          244476
+        ],
+        "context_lines:replay-evidence-tools/contracts": [
+          6095,
+          6109
+        ],
+        "context_lines:runtime-api/contracts": [
+          23749,
+          23763
+        ],
+        "context_tokens:configuration-policy": [
+          72547,
+          72827
+        ],
+        "context_tokens:installation/contracts": [
+          71748,
+          72028
+        ],
+        "context_tokens:production": [
+          3210620,
+          3210816
+        ],
+        "context_tokens:replay-evidence-tools/contracts": [
+          80760,
+          81040
+        ],
+        "context_tokens:runtime-api/contracts": [
+          320661,
+          320941
+        ]
+      }
     }
   ]
 }
