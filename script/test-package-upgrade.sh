@@ -225,16 +225,13 @@ podman exec "$container" systemctl is-active --quiet vectorwarp-api.service || d
 
 # Mid-transition upgrade regression: package-manager upgrade invoked while
 # vectorwarp-processor.service is activating must wait cleanly instead of failing
-# immediately with "cannot inspect processor state".
+# immediately with "cannot inspect processor state". Keep ExecStart untouched so
+# vectorwarp-cohort-check verifies the real packaged entrypoint after unpack.
 podman exec "$container" mkdir -p /run/systemd/system/vectorwarp-processor.service.d
 podman exec -i "$container" sh -c 'cat >/run/systemd/system/vectorwarp-processor.service.d/99-upgrade-transition.conf' <<'EOF'
 [Service]
-Type=simple
-WatchdogSec=0
-ExecCondition=
 ExecStartPre=/bin/sleep 3
-ExecStart=
-ExecStart=/bin/sleep 120
+Restart=no
 EOF
 podman exec "$container" systemctl daemon-reload
 podman exec "$container" systemctl --no-block start vectorwarp-processor.service
@@ -254,8 +251,8 @@ fi
 run_with_log 'mid-transition candidate package upgrade' "$evidence/mid-transition-upgrade.log" \
   podman exec "$container" "${reinstall_cmd[@]}" "/tmp/candidate.$format"
 podman exec "$container" systemctl is-active --quiet vectorwarp-api.service || die 'API not restored after mid-transition upgrade'
-podman exec "$container" systemctl is-active --quiet vectorwarp-processor.service || die 'processor not restored after mid-transition upgrade'
-podman exec "$container" systemctl is-active --quiet vectorwarp-health-watchdog.timer || die 'watchdog timer not restored after mid-transition upgrade'
+! podman exec "$container" systemctl is-active --quiet vectorwarp-processor.service || die 'processor unexpectedly active without hardware after mid-transition upgrade'
+! podman exec "$container" systemctl is-active --quiet vectorwarp-health-watchdog.timer || die 'watchdog timer unexpectedly active after mid-transition upgrade'
 podman exec "$container" rm -f /run/systemd/system/vectorwarp-processor.service.d/99-upgrade-transition.conf
 podman exec "$container" rmdir /run/systemd/system/vectorwarp-processor.service.d 2>/dev/null || true
 podman exec "$container" systemctl daemon-reload
