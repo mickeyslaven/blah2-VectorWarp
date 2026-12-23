@@ -25,7 +25,7 @@ class ReleaseMatrixTest(unittest.TestCase):
         matrix = json.loads(subprocess.check_output(["python3", str(ROOT / "script/artifact-plan.py"), "matrix"], text=True))
         actual = {(item["distro"], item["arch"]) for item in matrix["include"]}
         self.assertEqual(expected, actual)
-        self.assertEqual(workflow.count('script/artifact-plan.py native-package'), 3)
+        self.assertEqual(workflow.count('script/artifact-plan.py native-package'), 4)
         self.assertNotIn('script/build-native.sh --backend all', workflow)
         self.assertIn('script/test-package-upgrade.sh --previous', workflow)
         self.assertIn('script/test-installed-package.sh --package', workflow)
@@ -36,6 +36,8 @@ class ReleaseMatrixTest(unittest.TestCase):
         self.assertIn('receiver-journal-missing', upgrade)
         self.assertIn('vectorwarp-receiver.socket', upgrade)
         self.assertIn('stopped processor was incorrectly activated', upgrade)
+        self.assertIn('watchdog timer was incorrectly activated on stopped processor upgrade', upgrade)
+        self.assertIn('mid-transition candidate package upgrade', upgrade)
         self.assertIn('--cpu-period=100000 --cpu-quota=200000', upgrade)
         self.assertNotIn('podman build --jobs=1 --memory=2g --memory-swap=2g --cpus=', upgrade)
         self.assertIn('command failed with status', upgrade)
