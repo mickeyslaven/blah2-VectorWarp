@@ -34,6 +34,15 @@ assert(Number.isFinite(unitTimeoutMs));
 assert(unitTimeoutMs >= FRAME_RECOVERY_TIMEOUT_MS + RECEIVER_READINESS_TIMEOUT_MS + 120000,
   'packaged watchdog allows frame/receiver deadlines plus bounded service-transition headroom');
 assert(unitTimeoutMs <= 600000, 'the watchdog oneshot retains an explicit hard upper bound');
+const unitStopTimeoutSec = Number(/^TimeoutStopSec=(\d+)$/m.exec(unit)?.[1]);
+assert(Number.isFinite(unitStopTimeoutSec) && unitStopTimeoutSec > 0 && unitStopTimeoutSec <= 15,
+  'the watchdog oneshot declares a bounded TimeoutStopSec <= 15s');
+const timerUnit = fs.readFileSync(path.join(__dirname,
+  '../contrib/systemd/vectorwarp-health-watchdog.timer'), 'utf8');
+assert(/^PartOf=vectorwarp-api\.service$/m.test(timerUnit),
+  'vectorwarp-health-watchdog.timer must stop when vectorwarp-api.service is stopped');
+assert(/^PartOf=vectorwarp-processor\.service$/m.test(timerUnit),
+  'vectorwarp-health-watchdog.timer must stop when vectorwarp-processor.service is stopped');
 const restartUnit = fs.readFileSync(path.join(__dirname,
   '../contrib/systemd/vectorwarp-restart.service.in'), 'utf8');
 const restartTimeoutSec = Number(/^TimeoutStartSec=(\d+)$/m.exec(restartUnit)?.[1]);
@@ -122,9 +131,11 @@ assert.equal(skippedDecision.action, 'start-processor',
           replay: {state: replay}}, network: {ip: '127.0.0.1', ports: {api: 1}}}})};
       if (name === 'child_process') return {execFileSync: (_file, args) => {
         operations.push(args.join(' '));
-        if (args[0] === 'stop') {active = false; if (changeOnStop) revision = 'changed';}
+        if (args.includes('stop')) {active = false; if (changeOnStop) revision = 'changed';}
         if (args[0] === 'start') active = true;
         if (args[0] === 'is-active' && !active) throw new Error('inactive');
+        if (args[0] === 'show' && args.includes('--property=Result'))
+          return 'ActiveState=active\nResult=success\n';
         return args[0] === 'show' ? '42' : '';
       }};
       if (name === 'http') return {get: (_options, callback) => {
@@ -144,17 +155,18 @@ assert.equal(skippedDecision.action, 'start-processor',
     assert.equal(result.configRevision, 'original');
     assert.equal(result.firstRecoveredFrameAt, clock);
     assert.deepEqual(operations.slice(0, 3), [
-      'stop vectorwarp-processor.service',
-      'reset-failed vectorwarp-processor.service',
-      'start vectorwarp-processor.service'
+      '--job-mode=ignore-dependencies stop vectorwarp-processor.service',
+      'show --property=ActiveState --property=Result vectorwarp-api.service',
+      'reset-failed vectorwarp-processor.service'
     ]);
+    assert(operations.includes('start vectorwarp-processor.service'));
     assert(!operations.some(value => value.includes('heimdall')), 'SDK capture must not operate Kraken ingress');
     changeOnResponse = true;
     await assert.rejects(recover('/inert/config', 1), /configuration revision changed/);
     changeOnResponse = false; revision = 'original';
     operations.length = 0; changeOnStop = true;
     await assert.rejects(recover('/inert/config', 1), /configuration revision changed/);
-    assert.deepEqual(operations, ['stop vectorwarp-processor.service']);
+    assert.deepEqual(operations, ['--job-mode=ignore-dependencies stop vectorwarp-processor.service']);
     operations.length = 0; replay = true;
     await assert.rejects(recover('/inert/config', 1), /limited to live input/);
     assert.deepEqual(operations, []);
@@ -246,10 +258,12 @@ assert.equal(skippedDecision.action, 'start-processor',
           replay: {state: false}}, network: {ip: '127.0.0.1', ports: {api: 1}}}})};
       if (name === 'child_process') return {execFileSync: (_file, args) => {
         operations.push(args.join(' '));
-        if (args[0] === 'stop' && args[1] === 'vectorwarp-processor.service') processorActive = false;
+        if (args.includes('stop') && args.includes('vectorwarp-processor.service')) processorActive = false;
         if (args[0] === 'start' && args[1] === 'vectorwarp-processor.service') { processorActive = true; frameAt = clock; }
         if (args[0] === 'restart' && args[1] === 'vectorwarp-api.service') apiReachable = true;
         if (args[0] === 'is-active' && !processorActive) throw new Error('inactive');
+        if (args[0] === 'show' && args.includes('--property=Result'))
+          return 'ActiveState=active\nResult=success\n';
         return args[0] === 'show' ? '42' : '';
       }};
       if (name === 'http') return {get: (_options, callback) => {
@@ -288,7 +302,7 @@ assert.equal(skippedDecision.action, 'start-processor',
     clock += 35000;
     await mockMain(['/inert/config', '/inert/state.json']);
     assert(operations.includes('restart vectorwarp-api.service'), 'unreachable API must restart vectorwarp-api.service');
-    assert(!operations.includes('stop vectorwarp-processor.service'), 'unreachable API must not misdiagnose processor');
+    assert(!operations.includes('--job-mode=ignore-dependencies stop vectorwarp-processor.service'), 'unreachable API must not misdiagnose processor');
     assert.equal(JSON.parse(stateStore.get('/inert/state.json')).status, 'api-recovered');
     // 3) Evidence degradation alerts (exitCode=1) without blinding frame-liveness recovery.
     operations.length = 0; evidenceStatus = 'degraded'; frameAt = 1;
@@ -299,7 +313,7 @@ assert.equal(skippedDecision.action, 'start-processor',
     await mockMain(['/inert/config', '/inert/state.json']);
     clock += 35000;
     await mockMain(['/inert/config', '/inert/state.json']);
-    assert(operations.includes('stop vectorwarp-processor.service'),
+    assert(operations.includes('--job-mode=ignore-dependencies stop vectorwarp-processor.service'),
       'evidence degradation must not blind stale-frame processor recovery');
   }
   // Kraken HEIMDALL inactive / start-limit-hit recovery + reset-failed + 10s start retry pacing.
@@ -345,7 +359,7 @@ assert.equal(skippedDecision.action, 'start-processor',
           heimdallActive = true;
           return '';
         }
-        if (args[0] === 'stop' && args[1] === 'vectorwarp-processor.service') {
+        if (args.includes('stop') && args.includes('vectorwarp-processor.service')) {
           processorActive = false;
           return '';
         }
@@ -361,6 +375,8 @@ assert.equal(skippedDecision.action, 'start-processor',
           if (unit === 'vectorwarp-processor.service' && !processorActive) throw new Error('inactive');
           return '';
         }
+        if (args[0] === 'show' && args.includes('--property=Result'))
+          return 'ActiveState=active\nResult=success\n';
         return args[0] === 'show' ? '77' : '';
       }};
       if (name === 'http') return {get: (_options, callback) => {
@@ -382,12 +398,14 @@ assert.equal(skippedDecision.action, 'start-processor',
     const startResult = await mockStartProcessor('/inert/config', 1);
     assert.equal(startResult.processorPid, 77);
     assert.equal(heimdallActive, true);
-    assert.deepEqual(operations.slice(0, 6), [
+    assert.deepEqual(operations.slice(0, 8), [
       'is-active --quiet vectorwarp-heimdall.service',
+      'show --property=ActiveState --property=Result vectorwarp-api.service',
       'reset-failed vectorwarp-heimdall.service vectorwarp-processor.service',
       'restart vectorwarp-heimdall.service',
       'reset-failed vectorwarp-heimdall.service vectorwarp-processor.service',
       'restart vectorwarp-heimdall.service',
+      'show --property=ActiveState --property=Result vectorwarp-api.service',
       'reset-failed vectorwarp-processor.service vectorwarp-heimdall.service'
     ]);
     assert(sleeps.includes(3000), 'transient HEIMDALL restart failure retries after 3000ms');
@@ -400,7 +418,7 @@ assert.equal(skippedDecision.action, 'start-processor',
     processorActive = true; processorStartLimitHit = false; processorStartFailures = 0;
     const recResult = await mockRecover('/inert/config', 1);
     assert.equal(recResult.receiverStatus, 'synchronized');
-    assert.equal(operations[0], 'stop vectorwarp-processor.service');
+    assert.equal(operations[0], '--job-mode=ignore-dependencies stop vectorwarp-processor.service');
     assert.equal(operations[1], 'reset-failed vectorwarp-heimdall.service vectorwarp-processor.service');
     assert.equal(operations[2], 'restart vectorwarp-heimdall.service');
     assert.equal(operations[3], 'reset-failed vectorwarp-heimdall.service vectorwarp-processor.service');
@@ -410,6 +428,162 @@ assert.equal(skippedDecision.action, 'start-processor',
     // 3) resetFailed is non-fatal when systemctl reset-failed errors.
     resetFailedThrows = true;
     assert.doesNotThrow(() => mockResetFailed('vectorwarp-processor.service', 'vectorwarp-heimdall.service'));
+  }
+  // Intentionally stopped/stopping stack vs crashed/hung API matrix + PartOf=/Wants= retry attempt #2.
+  {
+    const operations = [];
+    const stateStore = new Map();
+    let clock = 900000;
+    let apiActiveState = 'inactive';
+    let apiResult = 'success';
+    let processorActive = false;
+    let timerActive = true;
+    let unitStateThrows = false;
+    let apiReachable = false;
+    let frameAt = 1;
+    let failProcessorStart = false;
+    const sandbox = {__dirname, module: {exports: {}}, console: {error() {}, log() {}},
+      Date: class extends Date {static now() {return clock;}}, process: {...process, exitCode: 0},
+      setTimeout(callback, delay = 0) {clock += delay; queueMicrotask(callback);}};
+    sandbox.require = name => {
+      if (name === 'fs') return {
+        existsSync: fs.existsSync, mkdirSync() {},
+        lstatSync(p) {
+          if (!stateStore.has(p)) { const e = new Error('ENOENT'); e.code = 'ENOENT'; throw e; }
+          return {isFile: () => true, size: stateStore.get(p).length};
+        },
+        readFileSync: p => stateStore.get(p),
+        writeFileSync(p, data) { stateStore.set(p, data); },
+        renameSync(from, to) { stateStore.set(to, stateStore.get(from)); stateStore.delete(from); }
+      };
+      if (name.endsWith('/config-store')) return {readConfig: () => ({exists: true,
+        validation: {valid: true}, setupRequired: false, revision: 'rev-stop',
+        config: {capture: {device: {type: 'Usrp'}, replay: {state: false}},
+          network: {ip: '127.0.0.1', ports: {api: 3000}}}})};
+      if (name.endsWith('/receiver-journal')) return {createReceiverJournal: () => ({write() {}})};
+      if (name.endsWith('/receiver-sync')) return {createReceiverSynchronizer: () => ({synchronize: async () => ({})})};
+      if (name === 'child_process') return {execFileSync: (_file, args) => {
+        operations.push(args.join(' '));
+        if (args[0] === 'stop' && args[1] === 'vectorwarp-processor.service') {
+          processorActive = false;
+          timerActive = false; // Models PartOf=vectorwarp-processor.service on plain stop.
+          return '';
+        }
+        if (args[0] === '--job-mode=ignore-dependencies' && args[1] === 'stop' && args[2] === 'vectorwarp-processor.service') {
+          processorActive = false; // Does NOT propagate PartOf= to watchdog timer.
+          return '';
+        }
+        if (args[0] === 'start' && args[1] === 'vectorwarp-processor.service') {
+          if (failProcessorStart) throw new Error('transient start failure');
+          processorActive = true;
+          timerActive = true;
+          frameAt = clock;
+          return '';
+        }
+        if (args[0] === 'is-active') {
+          if (args[2] === 'vectorwarp-processor.service' && !processorActive) throw new Error('inactive');
+          return '';
+        }
+        if (args[0] === 'show' && args.includes('--property=Result')) {
+          if (unitStateThrows) throw new Error('dbus unavailable');
+          return `ActiveState=${apiActiveState}\nResult=${apiResult}\n`;
+        }
+        return args[0] === 'show' ? (processorActive ? '42' : '0') : '';
+      }};
+      if (name === 'http') return {get: (_options, callback) => {
+        const req = new EventEmitter();
+        if (!apiReachable) {
+          queueMicrotask(() => req.emit('error', new Error('ECONNREFUSED')));
+          return req;
+        }
+        const res = new EventEmitter();
+        res.statusCode = 200; res.setEncoding = () => {};
+        queueMicrotask(() => {
+          callback(res);
+          res.emit('data', JSON.stringify({
+            configRevision: 'rev-stop', loadedRevision: 'rev-stop', gainCheckPending: false,
+            restart: {state: 'idle'}, lastFrameAt: frameAt
+          }));
+          res.emit('end');
+        });
+        return req;
+      }};
+      return require(name);
+    };
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'vectorwarp-health-watchdog.js'), 'utf8'), sandbox);
+    const {main: mockMain, startProcessor: mockStartProcessor} = sandbox.module.exports;
+
+    // 1) Cleanly stopped API/processor stays idle and clears lastProbeError.
+    await mockMain(['/inert/config', '/inert/state.json']);
+    clock += 60000;
+    await mockMain(['/inert/config', '/inert/state.json']);
+    assert(!operations.some(op => op.startsWith('restart ') || op.startsWith('start ')),
+      'cleanly stopped API/processor must never be restarted by watchdog');
+    let st = JSON.parse(stateStore.get('/inert/state.json'));
+    assert.equal(st.lastProbeReason, 'api-stopped');
+    assert.equal(st.lastProbeError, undefined);
+
+    // 2) api-degraded -> deactivating defers without restarting or clearing apiUnhealthySince, then api-stopped clears it.
+    apiActiveState = 'active'; apiResult = 'success';
+    await mockMain(['/inert/config', '/inert/state.json']);
+    const degradedSince = JSON.parse(stateStore.get('/inert/state.json')).apiUnhealthySince;
+    assert(Number.isFinite(degradedSince));
+    apiActiveState = 'deactivating'; clock += 40000;
+    await mockMain(['/inert/config', '/inert/state.json']);
+    assert(!operations.includes('restart vectorwarp-api.service'),
+      'deactivating API must defer without restarting even past API_STALE_MS');
+    st = JSON.parse(stateStore.get('/inert/state.json'));
+    assert.equal(st.lastProbeReason, 'api-stopping');
+    assert.equal(st.apiUnhealthySince, degradedSince);
+    apiActiveState = 'inactive'; apiResult = 'success';
+    await mockMain(['/inert/config', '/inert/state.json']);
+    assert.equal(JSON.parse(stateStore.get('/inert/state.json')).apiUnhealthySince, null);
+
+    // 3) Hung API (active/success + processor inactive), crashed API (failed/exit-code and inactive/exit-code),
+    //    inactive/success with processorActive=true, and unitState() error MUST still recover after 30s.
+    for (const [label, setup] of [
+      ['hung-api', () => { apiActiveState = 'active'; apiResult = 'success'; processorActive = false; unitStateThrows = false; }],
+      ['failed-api', () => { apiActiveState = 'failed'; apiResult = 'exit-code'; processorActive = false; unitStateThrows = false; }],
+      ['inactive-exit-code', () => { apiActiveState = 'inactive'; apiResult = 'exit-code'; processorActive = false; unitStateThrows = false; }],
+      ['inactive-with-live-processor', () => { apiActiveState = 'inactive'; apiResult = 'success'; processorActive = true; unitStateThrows = false; }],
+      ['unit-state-error', () => { processorActive = false; unitStateThrows = true; }]
+    ]) {
+      operations.length = 0; stateStore.clear(); setup();
+      await mockMain(['/inert/config', '/inert/state.json']);
+      clock += 35000;
+      await mockMain(['/inert/config', '/inert/state.json']);
+      assert(operations.includes('restart vectorwarp-api.service'), `${label} must restart API after 30s`);
+    }
+
+    // 4) startProcessor() aborts without starting PROCESSOR if API is stopped or stopping.
+    unitStateThrows = false; processorActive = false;
+    for (const stVal of ['inactive', 'deactivating']) {
+      operations.length = 0; apiActiveState = stVal; apiResult = 'success';
+      await assert.rejects(mockStartProcessor('/inert/config', 1), /API service is stopping or stopped/);
+      assert(!operations.includes('start vectorwarp-processor.service'),
+        `startProcessor must not start processor when API is ${stVal}`);
+    }
+
+    // 5) Failed recover() attempt #1 keeps timer armed via --job-mode=ignore-dependencies so attempt #2 succeeds.
+    operations.length = 0; stateStore.clear();
+    apiActiveState = 'active'; apiResult = 'success'; apiReachable = true;
+    processorActive = true; timerActive = true; frameAt = 1; failProcessorStart = true;
+    await mockMain(['/inert/config', '/inert/state.json']);
+    clock += 130000;
+    await mockMain(['/inert/config', '/inert/state.json']);
+    clock += 35000;
+    await mockMain(['/inert/config', '/inert/state.json']);
+    st = JSON.parse(stateStore.get('/inert/state.json'));
+    assert.equal(st.status, 'recovery-failed');
+    assert.equal(st.attempts.length, 1);
+    assert.equal(timerActive, true, 'failed recover() must NOT disarm vectorwarp-health-watchdog.timer');
+    failProcessorStart = false;
+    clock += 15000;
+    await mockMain(['/inert/config', '/inert/state.json']);
+    st = JSON.parse(stateStore.get('/inert/state.json'));
+    assert.equal(st.status, 'recovered');
+    assert.equal(st.attempts.length, 2);
+    assert.equal(processorActive, true);
   }
   console.log('PASS exact RF preservation and bounded receiver-readiness retry');
 })().catch(error => { console.error(error); process.exitCode = 1; });

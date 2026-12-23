@@ -2898,18 +2898,15 @@ async function shutdownServer(signalName) {
   forceExit.unref();
   try { httpServer.close(); } catch (_) {}
   for (const srv of dataServers) { try { srv.close(); } catch (_) {} }
-  await drainTimingSockets(500);
-  trackerForwarder.close();
-  evidenceStatistics?.close();
-  provisionalEvidenceStatistics?.close();
-  multiIlluminatorEvidence?.close();
-  localGeolocationStatistics.flush();
-  oprsEventRecorder.close();
-  nodeFederation?.stop?.();
-  gainMonitor.stop();
-  try { adsbSource?.stop?.(); } catch (_) {}
-  try { remoteIdSource?.stop?.(); } catch (_) {}
-  await processingCycleLedger.close();
+  try { await drainTimingSockets(500); } catch (_) {}
+  for (const fn of [
+    () => trackerForwarder.close(), () => evidenceStatistics?.close(),
+    () => provisionalEvidenceStatistics?.close(), () => multiIlluminatorEvidence?.close(),
+    () => localGeolocationStatistics.flush(), () => oprsEventRecorder.close(),
+    () => nodeFederation?.stop?.(), () => gainMonitor.stop(),
+    () => adsbSource?.stop?.(), () => remoteIdSource?.stop?.()
+  ]) { try { fn(); } catch (_) {} }
+  try { await processingCycleLedger.close(); } catch (_) {}
   try { await recordingTimeline.stop(null, Date.now()); }
   catch (error) { console.error(`Manual recording ADS-B timeline failed: ${error.message}`); }
   process.exit(0);

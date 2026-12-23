@@ -52,7 +52,7 @@ cleanup() {
   trap - EXIT
   if [[ -n $container ]]; then
     podman logs "$container" >"$evidence/container-boot.log" 2>&1 || true
-    podman exec "$container" journalctl --no-pager -u vectorwarp-api -u vectorwarp-receiver -u vectorwarp-restart -u vectorwarp-processor >"$evidence/journal.log" 2>&1 || true
+    podman exec "$container" journalctl --no-pager -u vectorwarp-api -u vectorwarp-receiver -u vectorwarp-restart -u vectorwarp-processor -u vectorwarp-health-watchdog.service -u vectorwarp-health-watchdog.timer >"$evidence/journal.log" 2>&1 || true
     podman inspect "$container" >"$evidence/container.json" || true
     podman stop --time 10 "$container" >/dev/null 2>&1 || status=1
     podman rm "$container" >/dev/null 2>&1 || status=1
@@ -180,6 +180,7 @@ podman exec "$container" python3 /tmp/installed_reinstall_test.py "/tmp/package.
 # Keep the independently tested direct 18-case replay harness from competing
 # with the installed looping service for the runner's bounded CPU allowance.
 podman exec "$container" systemctl stop vectorwarp-processor.service
+! podman exec "$container" systemctl is-active --quiet vectorwarp-health-watchdog.timer || die 'watchdog timer remained active after stopping processor'
 if ! $skip_direct_replay; then
   # This tests the actual installed processor and shared libraries with synthetic
   # IQ and loopback sinks. It is not a live receiver or detection-accuracy claim.

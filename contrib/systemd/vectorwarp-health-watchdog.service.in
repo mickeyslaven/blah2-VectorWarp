@@ -8,6 +8,7 @@ Type=oneshot
 # Allow the 300-second frame wait, 60-second receiver-readiness wait and
 # bounded service transitions; never run an unbounded recovery helper.
 TimeoutStartSec=600
+TimeoutStopSec=15
 ExecStart=/usr/bin/node @PREFIX@/libexec/vectorwarp-health-watchdog.js @SYSCONFDIR@/config.yml /var/lib/vectorwarp-api/health-watchdog.json
 NoNewPrivileges=yes
 PrivateTmp=yes

@@ -62,7 +62,7 @@ cleanup() {
   local status=$?; trap - EXIT
   if [[ -n $container ]]; then
     podman logs "$container" >"$evidence/container-boot.log" 2>&1 || true
-    podman exec "$container" journalctl --no-pager -u vectorwarp-api -u vectorwarp-receiver -u vectorwarp-processor >"$evidence/journal.log" 2>&1 || true
+    podman exec "$container" journalctl --no-pager -u vectorwarp-api -u vectorwarp-receiver -u vectorwarp-processor -u vectorwarp-health-watchdog.service -u vectorwarp-health-watchdog.timer >"$evidence/journal.log" 2>&1 || true
     podman inspect "$container" >"$evidence/container.json" || true
     podman rm --force "$container" >/dev/null 2>&1 || status=1
   fi
@@ -151,6 +151,7 @@ podman exec "$container" systemctl is-active --quiet vectorwarp-api.service || d
 podman exec "$container" systemctl is-active --quiet vectorwarp-receiver.socket || die 'active receiver socket was not restored after upgrade'
 ! podman exec "$container" systemctl is-active --quiet vectorwarp-processor.service || die 'stopped processor was incorrectly activated'
 ! podman exec "$container" systemctl is-active --quiet vectorwarp-restart.service || die 'stopped restart service was incorrectly activated'
+! podman exec "$container" systemctl is-active --quiet vectorwarp-health-watchdog.timer || die 'watchdog timer was incorrectly activated on stopped processor upgrade'
 # A pre-journal RSPduo config must fail closed with a public recovery action.
 # Persist only the reason/action/recovery fields; never copy config contents.
 podman exec "$container" systemctl start vectorwarp-config-guard.service

@@ -22,6 +22,8 @@ PROCESSOR = 'vectorwarp-processor.service'
 BROKER = 'vectorwarp-receiver.service'
 SOCKET = 'vectorwarp-receiver.socket'
 RESTART = 'vectorwarp-restart.service'
+WATCHDOG_TIMER = 'vectorwarp-health-watchdog.timer'
+WATCHDOG = 'vectorwarp-health-watchdog.service'
 QUIESCE = PREFIX / 'libexec/vectorwarp-quiesce'
 UPGRADE_LOCK = Path('/run/vectorwarp-package-upgrade.lock')
 UPGRADE_STATE = Path('/run/vectorwarp-package-upgrade.state')
@@ -135,9 +137,9 @@ def unit_properties(unit):
                  text=True, capture_output=True).stdout
     properties = dict(line.split('=', 1) for line in output.splitlines() if '=' in line)
     state, pid = properties.get('ActiveState'), properties.get('MainPID', '')
-    # Socket units have no MainPID property; an active listening socket is
-    # still checked by ActiveState, while services require an explicit PID.
-    if unit == SOCKET and not pid:
+    # Socket and timer units have no MainPID property; active state is still
+    # checked by ActiveState, while services require an explicit PID.
+    if unit in (SOCKET, WATCHDOG_TIMER) and not pid:
         pid = '0'
     if not pid.isdigit():
         raise RuntimeError('Could not verify ' + unit + ' service identity.')
@@ -164,14 +166,15 @@ def service_action(command):
         print('Pinned Kraken source build complete. No receiver was started.')
         return None
     if command == '_web':
-        run([SYSTEMCTL, 'start', API], stdout=subprocess.DEVNULL)
+        run([SYSTEMCTL, 'start', SOCKET], stdout=subprocess.DEVNULL)
+        run([SYSTEMCTL, '--job-mode=ignore-dependencies', 'start', API], stdout=subprocess.DEVNULL)
         url = api_url()
         wait_web(url)
         return url
     if command == 'start':
         run([SYSTEMCTL, 'start', SOCKET])
         run([SYSTEMCTL, 'start', BROKER])
-        run([SYSTEMCTL, 'start', API])
+        run([SYSTEMCTL, '--job-mode=ignore-dependencies', 'start', API])
         wait_web(api_url())
         socket_state, _ = unit_properties(SOCKET)
         broker_state, broker_pid = unit_properties(BROKER)
@@ -195,7 +198,7 @@ def service_action(command):
         # The helper has its own bounded drain and cleanup. A launcher timeout
         # could kill its parent shell while a freezer child still owns the lock.
         subprocess.run([str(QUIESCE), 'manual-stop'], check=True)
-        for unit in (API, PROCESSOR, 'vectorwarp-heimdall.service', RESTART, BROKER, SOCKET):
+        for unit in (WATCHDOG_TIMER, WATCHDOG, API, PROCESSOR, 'vectorwarp-heimdall.service', RESTART, BROKER, SOCKET):
             state, pid = unit_properties(unit)
             if state not in ('inactive', 'failed') or pid != 0:
                 raise RuntimeError('VectorWarp service is still running: ' + unit)
@@ -238,11 +241,12 @@ def main(args):
     elif command == 'status':
         return subprocess.run([SYSTEMCTL, '--no-pager', '--full', 'status', API,
                                SOCKET, BROKER, PROCESSOR, RESTART,
+                               WATCHDOG_TIMER, WATCHDOG,
                                'vectorwarp-heimdall.service', 'vectorwarp-kraken-build.service'], check=False).returncode
     elif command == 'logs':
         return subprocess.run(['/usr/bin/journalctl', '--no-pager', '-n', '100',
                                '-u', API, '-u', BROKER, '-u', PROCESSOR,
-                               '-u', RESTART, '-u', 'vectorwarp-heimdall.service',
+                               '-u', RESTART, '-u', WATCHDOG, '-u', 'vectorwarp-heimdall.service',
                                '-u', 'vectorwarp-kraken-build.service'], check=False).returncode
     elif command in ('version', '--version'):
         metadata = PREFIX / 'PACKAGE-METADATA'

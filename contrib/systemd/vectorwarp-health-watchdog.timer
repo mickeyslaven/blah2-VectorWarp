@@ -1,5 +1,7 @@
 [Unit]
 Description=Check VectorWarp advancing-frame liveness
+PartOf=vectorwarp-api.service
+PartOf=vectorwarp-processor.service
 
 [Timer]
 OnBootSec=2min
