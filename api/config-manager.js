@@ -1529,13 +1529,29 @@ function validateConfig(config, baseline = null, options = {}) {
   if (capabilities.referenceMode === 'array_eigenbeam' &&
       !capabilities.coherent)
     errors.push(`array_eigenbeam reference synthesis unavailable: ${capabilities.referenceConstruction.reason}`);
-  if (capabilities.referenceMode === 'array_eigenbeam' && clutter.enable === true) {
-    if (clutter.sliding_eca?.enable === true)
-      advise('process.clutter.enable',
-        'Sliding ECA is skipped while reference_synthesis.mode is array_eigenbeam; use a dedicated reference channel or select ECA.');
-    if (clutter.sparse_eca_cd?.enable === true)
-      advise('process.clutter.sparse_eca_cd.enable',
-        'Sparse ECA-CD is skipped while reference_synthesis.mode is array_eigenbeam; use a dedicated reference channel.');
+  const ofdmActiveOnLane = lane => {
+    const hasRoles = lane.reference_channel !== undefined ||
+      (Array.isArray(lane.surveillance_channels) && lane.surveillance_channels.length > 0);
+    const laneArray = capabilities.referenceMode === 'array_eigenbeam' && !hasRoles &&
+      lane.input_role_mode !== 'automatic';
+    const atsc1 = ['ATSC', 'ATSC-1.0'].includes(lane.standard);
+    const refMode = lane.atsc_reference_mode ?? (atsc1 ? 'automatic' : 'raw');
+    const rate = Number.isFinite(lane.output_sample_rate_hz) ? lane.output_sample_rate_hz : sampleRate;
+    const atscActive = atsc1 && !laneArray && (refMode === 'atsc_remodulation' || refMode === 'atsc_remod' ||
+      ((refMode === 'pilot_aided' || refMode === 'automatic') && rate >= 5381120));
+    return !laneArray && !atscActive;
+  };
+  const enabledOfdmLanes = multiIlluminator?.enabled === true && Array.isArray(multiIlluminator.illuminators) ?
+    multiIlluminator.illuminators.filter(lane => isObject(lane) && lane.enabled === true) : null;
+  const anyLaneUsesOfdm = enabledOfdmLanes ? enabledOfdmLanes.some(ofdmActiveOnLane) :
+    capabilities.referenceMode !== 'array_eigenbeam';
+  if (capabilities.referenceMode === 'array_eigenbeam') {
+    const note = 'is skipped while reference_synthesis.mode is array_eigenbeam; use a dedicated reference channel';
+    const ce = clutter.enable === true;
+    if (ce && clutter.sliding_eca?.enable === true) advise('process.clutter.enable', `Sliding ECA ${note} or select ECA.`);
+    if (ce && clutter.sparse_eca_cd?.enable === true) advise('process.clutter.sparse_eca_cd.enable', `Sparse ECA-CD ${note}.`);
+    if (clutter.ofdm_reference?.enable === true && !anyLaneUsesOfdm)
+      advise('process.clutter.ofdm_reference.enable', `OFDM reference conditioning ${note}.`);
   }
   for (const [stage, settings] of [['surveillance', processConfig.surveillance_fusion],
     ['bearing', processConfig.bearing]]) {
@@ -1692,12 +1708,10 @@ function validateConfig(config, baseline = null, options = {}) {
         errors.push('process.tracker.gpu_capacity is required for gpu-resident tracking');
       if (!clutter.enable || !residentReferenceCompatible(capabilities))
         errors.push('gpu-resident requires clutter and a valid array or dedicated-reference capture topology');
-      if (clutter.ofdm_reference?.enable === true) {
+      if (clutter.ofdm_reference?.enable === true && anyLaneUsesOfdm) {
         const fftSize = clutter.ofdm_reference.block_fft_size ?? 8192;
         if (Number.isInteger(fftSize) && (fftSize < 1024 || fftSize > 16384))
           errors.push('process.clutter.ofdm_reference.block_fft_size must be in [1024, 16384] for gpu-resident');
-        if (capabilities.referenceMode === 'array_eigenbeam')
-          errors.push('process.clutter.ofdm_reference.enable: gpu-resident OFDM conditioning requires a dedicated reference channel');
       }
     }
     if (stationaryClutter?.enable && tracker.enable !== true)
