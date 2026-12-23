@@ -71,7 +71,8 @@ def separate_lifecycle_cases():
 
 STACK = ('vectorwarp-api.service', 'vectorwarp-processor.service',
          'vectorwarp-restart.service', 'vectorwarp-receiver.service',
-         'vectorwarp-receiver.socket')
+         'vectorwarp-receiver.socket',
+         'vectorwarp-health-watchdog.timer', 'vectorwarp-health-watchdog.service')
 
 
 def stack_state():
@@ -88,13 +89,15 @@ def assert_web_only():
     assert property_of('vectorwarp-api.service', 'ActiveState') == 'active'
     assert int(property_of('vectorwarp-api.service', 'MainPID')) > 0
     assert property_of('vectorwarp-receiver.socket', 'ActiveState') == 'active'
-    for unit in ('vectorwarp-processor.service', 'vectorwarp-restart.service'):
+    for unit in ('vectorwarp-processor.service', 'vectorwarp-restart.service',
+                 'vectorwarp-health-watchdog.timer', 'vectorwarp-health-watchdog.service'):
         deadline = time.monotonic() + 15
         while True:
             state, pid = property_of(unit, 'ActiveState'), property_of(unit, 'MainPID')
-            if state in ('inactive', 'failed') and pid == '0':
+            no_pid = pid in ('', '0') if unit == 'vectorwarp-health-watchdog.timer' else pid == '0'
+            if state in ('inactive', 'failed') and no_pid:
                 break
-            assert state == 'activating' and pid == '0', (unit, state, pid)
+            assert state == 'activating' and no_pid, (unit, state, pid)
             assert time.monotonic() < deadline, (unit, 'did not settle without starting')
             time.sleep(.1)
     broker_state = property_of('vectorwarp-receiver.service', 'ActiveState')
@@ -115,8 +118,8 @@ def assert_stopped_stack():
         state = property_of(unit, 'ActiveState')
         pid = property_of(unit, 'MainPID')
         assert state in ('inactive', 'failed'), (unit, state)
-        # systemd sockets have no MainPID property at all.
-        if unit == 'vectorwarp-receiver.socket':
+        # systemd sockets and timers have no MainPID property at all.
+        if unit in ('vectorwarp-receiver.socket', 'vectorwarp-health-watchdog.timer'):
             assert pid in ('', '0'), (unit, pid)
         else:
             assert pid == '0', (unit, pid)
@@ -351,6 +354,113 @@ if sys.argv[2:] == ['--running-replay']:
     ready_replay(started)
     assert hashlib.sha256(config.read_bytes()).hexdigest() == before
     print('PASS: installed launcher full-stack stop/start/restart uses restricted processor and real replay')
+    # Real-systemd regression for live-config stop/watchdog/open/transition contracts:
+    # 1) vectorwarp stop disarms watchdog timer/service and watchdog stays idle (api-stopped)
+    # 2) vectorwarp open on a live config never pulls in processor or watchdog timer
+    # 3) direct systemctl stop api/processor propagates PartOf= to watchdog timer
+    # 4) --job-mode=ignore-dependencies stop processor preserves watchdog timer (retry #2)
+    # 5) manual-stop waits out a mid-transition activating processor instead of failing immediately
+    separate_lifecycle_cases()
+    saved_config = config.read_bytes()
+    watchdog_state = Path('/var/lib/vectorwarp-api/health-watchdog.json')
+    guard_state = Path('/var/lib/vectorwarp-api/config-guard.json')
+    guard_state_existed = guard_state.exists()
+    guard_path_was_active = property_of('vectorwarp-config-guard.path', 'ActiveState') == 'active'
+    dropin_dir = Path('/run/systemd/system/vectorwarp-processor.service.d')
+    dropin_file = dropin_dir / '99-test-transition.conf'
+    try:
+        # 3b & 4) Exercise PartOf= and --job-mode=ignore-dependencies against a genuinely
+        # active replay processor (assert ActiveState == 'active' before each stop).
+        assert property_of('vectorwarp-processor.service', 'ActiveState') == 'active'
+        assert property_of('vectorwarp-health-watchdog.timer', 'ActiveState') == 'active'
+        run('systemctl', '--job-mode=ignore-dependencies', 'stop', 'vectorwarp-processor.service')
+        assert property_of('vectorwarp-processor.service', 'ActiveState') == 'inactive'
+        assert property_of('vectorwarp-health-watchdog.timer', 'ActiveState') == 'active', \
+            '--job-mode=ignore-dependencies stop processor must preserve watchdog timer for retry #2'
+        run('systemctl', 'start', 'vectorwarp-processor.service')
+        assert property_of('vectorwarp-processor.service', 'ActiveState') == 'active'
+        assert property_of('vectorwarp-health-watchdog.timer', 'ActiveState') == 'active'
+        run('systemctl', 'stop', 'vectorwarp-processor.service')
+        assert property_of('vectorwarp-processor.service', 'ActiveState') == 'inactive'
+        assert property_of('vectorwarp-health-watchdog.timer', 'ActiveState') == 'inactive', \
+            'direct systemctl stop processor must propagate PartOf= to watchdog timer'
+        assert property_of('vectorwarp-api.service', 'ActiveState') == 'active'
+        # 5) Mid-transition quiesce while processor is activating on the live replay config.
+        dropin_dir.mkdir(parents=True, exist_ok=True)
+        dropin_file.write_text('[Service]\nExecStartPre=/bin/sleep 3\n')
+        run('systemctl', 'daemon-reload')
+        run('vectorwarp', 'stop')
+        assert_stopped_stack()
+        run('systemctl', '--job-mode=ignore-dependencies', 'start', 'vectorwarp-api.service')
+        run('systemctl', '--no-block', 'start', 'vectorwarp-processor.service')
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and property_of('vectorwarp-processor.service', 'ActiveState') != 'activating':
+            time.sleep(.1)
+        assert property_of('vectorwarp-processor.service', 'ActiveState') == 'activating', \
+            'expected processor to be activating before mid-transition quiesce'
+        run('/opt/vectorwarp/libexec/vectorwarp-quiesce', 'manual-stop')
+        assert_stopped_stack()
+        dropin_file.unlink(missing_ok=True)
+        run('systemctl', 'daemon-reload')
+        # Pause config-guard.path while temporarily swapping config.yml to a valid live
+        # Usrp config so async config-guard does not race the timer assertions below.
+        run('systemctl', 'stop', 'vectorwarp-config-guard.path', 'vectorwarp-config-guard.service')
+        node = '/opt/vectorwarp/runtime/node/bin/node'
+        if not Path(node).is_file():
+            node = '/usr/bin/node'
+        live_yaml = run(
+            node, '-e',
+            "const yaml=require('/opt/vectorwarp/current/api/node_modules/js-yaml');"
+            "const {configurationForReceiver}=require('/opt/vectorwarp/current/api/config-store');"
+            "process.stdout.write(yaml.dump(configurationForReceiver('Usrp')));")
+        config.write_text(live_yaml)
+        watchdog_state.unlink(missing_ok=True)
+        separate_lifecycle_cases()
+        # 2) vectorwarp open on a live config must NOT start processor or watchdog timer.
+        assert 'http://127.0.0.1:3000/' in run('vectorwarp', 'open')
+        assert_web_only()
+        # 1) vectorwarp stop must stop watchdog timer/service and watchdog probe must stay idle.
+        run('systemctl', 'start', 'vectorwarp-health-watchdog.timer')
+        assert property_of('vectorwarp-health-watchdog.timer', 'ActiveState') == 'active'
+        run('vectorwarp', 'stop')
+        assert_stopped_stack()
+        run('systemctl', 'start', 'vectorwarp-health-watchdog.service')
+        wd = json.loads(watchdog_state.read_text())
+        assert wd.get('lastProbeReason') == 'api-stopped', wd
+        wd['apiUnhealthySince'] = int(time.time() * 1000) - 60000
+        watchdog_state.write_text(json.dumps(wd))
+        run('systemctl', 'start', 'vectorwarp-health-watchdog.service')
+        wd = json.loads(watchdog_state.read_text())
+        assert wd.get('lastProbeReason') == 'api-stopped', wd
+        assert_stopped_stack()
+        # 3a) Direct systemctl stop vectorwarp-api.service stops watchdog timer via PartOf=.
+        run('systemctl', 'start', 'vectorwarp-receiver.socket')
+        run('systemctl', '--job-mode=ignore-dependencies', 'start', 'vectorwarp-api.service')
+        run('systemctl', 'start', 'vectorwarp-health-watchdog.timer')
+        assert property_of('vectorwarp-health-watchdog.timer', 'ActiveState') == 'active'
+        run('systemctl', 'stop', 'vectorwarp-api.service')
+        assert property_of('vectorwarp-health-watchdog.timer', 'ActiveState') == 'inactive'
+        run('vectorwarp', 'stop')
+        assert_stopped_stack()
+    finally:
+        dropin_file.unlink(missing_ok=True)
+        if dropin_dir.is_dir():
+            try:
+                dropin_dir.rmdir()
+            except OSError:
+                pass
+        run('systemctl', 'daemon-reload')
+        config.write_bytes(saved_config)
+        watchdog_state.unlink(missing_ok=True)
+        if not guard_state_existed:
+            guard_state.unlink(missing_ok=True)
+        if guard_path_was_active:
+            run('systemctl', 'start', 'vectorwarp-config-guard.path')
+    started = int(time.time() * 1000)
+    run('vectorwarp', 'start')
+    assert_management_stack()
+    ready_replay(started)
+    print('PASS: real-systemd watchdog stop/PartOf=/open/mid-transition contracts verified')
     sys.exit(0)
 # Do not repair a broken install hook by starting the API in the test. A fresh
 # package must make its web interface available without an extra service command.

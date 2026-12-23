@@ -47,6 +47,8 @@ restart=vectorwarp-restart.service
 build=vectorwarp-sdrplay-build.service
 kraken_build=vectorwarp-kraken-build.service
 heimdall=vectorwarp-heimdall.service
+watchdog_timer=vectorwarp-health-watchdog.timer
+watchdog=vectorwarp-health-watchdog.service
 
 operation='VectorWarp upgrade preflight'
 $manual_stop && operation='VectorWarp shutdown'
@@ -73,6 +75,48 @@ active_state() {
     inactive|failed) printf 0 ;;
     *) return 1 ;; # Do not snapshot a unit in transition.
   esac
+}
+settled_active_state() {
+  unit=$1
+  limit=${2:-32}
+  attempts=0
+  while :; do
+    value=$(systemctl show --property=ActiveState --value "$unit") || return 1
+    case "$value" in
+      active) printf 1; return 0 ;;
+      inactive|failed) printf 0; return 0 ;;
+      activating|deactivating|reloading)
+        busy_work || return 3
+        attempts=$((attempts + 1))
+        [ "$attempts" -le "$limit" ] || return 2
+        sleep 0.5
+        ;;
+      *) return 1 ;;
+    esac
+  done
+}
+inspect_unit_state() {
+  unit=$1
+  label=$2
+  limit=${3:-32}
+  rc=0
+  state_val=$(settled_active_state "$unit" "$limit") || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    printf '%s' "$state_val"
+    return 0
+  fi
+  case "$rc" in
+    3) fail 'restart or local SDRplay build is active; wait for it to finish, then retry this command' ;;
+    2) fail "cannot inspect $label state: $unit remained in transition; wait for it to finish, then retry" ;;
+    *) fail "cannot inspect $label state" ;;
+  esac
+}
+stop_loaded_units() {
+  for stop_unit in "$@"; do
+    load_state=$(systemctl show --property=LoadState --value "$stop_unit") || return 1
+    [ "$load_state" = not-found ] && continue
+    systemctl stop "$stop_unit" || return 1
+  done
 }
 busy_work() {
   [ "$(active_state "$restart")" = 0 ] || return 1
@@ -108,10 +152,12 @@ socket_reload=$(systemctl show --property=NeedDaemonReload --value "$receiver_so
 [ "$(readlink -f "$socket_fragment")" = "$(readlink -f "$socket_unit")" ] &&
   [ -z "$socket_dropins" ] && [ "$socket_reload" = no ] ||
   fail 'receiver socket has an unreviewed override or pending unit change'
-was_api=$(active_state "$api") || fail 'cannot inspect API state'
-was_processor=$(active_state "$processor") || fail 'cannot inspect processor state'
+was_api=$(inspect_unit_state "$api" API 32)
+was_processor=$(inspect_unit_state "$processor" processor 40)
 was_socket=$(active_state "$receiver_socket") || fail 'cannot inspect receiver socket state'
 was_broker=$(active_state "$broker") || fail 'cannot inspect receiver broker state'
+was_watchdog_timer=$(inspect_unit_state "$watchdog_timer" 'health watchdog timer' 32)
+busy_work || fail 'restart or local SDRplay build is active; wait for it to finish, then retry this command'
 [ "$was_broker" = 0 ] || [ "$was_socket" = 1 ] || fail 'broker is active without its managed socket'
 
 umask 077
@@ -146,11 +192,15 @@ restore() {
   fi
   [ "$was_api" = 0 ] || systemctl --job-mode=ignore-dependencies start "$api" || true
   [ "$was_processor" = 0 ] || systemctl start "$processor" || true
+  [ "$was_watchdog_timer" = 0 ] || systemctl start "$watchdog_timer" || true
   rm -f -- "$state"
   printf '%s %s\n' "$context" 'Verify service state with systemctl status vectorwarp-api.service vectorwarp-processor.service vectorwarp-receiver.socket.' >&2
 }
 abort() { printf '%s: %s\n' "$operation" "$*" >&2; restore; exit 1; }
 
+# Stop the liveness watchdog timer and any in-flight oneshot run before
+# stopping the API so the watchdog cannot race quiesce and restart the stack.
+stop_loaded_units "$watchdog_timer" "$watchdog" || abort 'could not stop health watchdog'
 systemctl stop "$api" || abort 'could not stop API'
 
 drain_broker() {
@@ -331,8 +381,8 @@ busy_work || abort 'a restart or local adapter build started while quiescing'
 systemctl stop "$broker" "$receiver_socket" "$processor" || abort 'could not stop own services'
 busy_work || abort 'a restart or local adapter build raced with quiesce'
 if $manual_stop; then
-  systemctl stop "$restart" "$heimdall" "$api" || abort 'could not finish stopping VectorWarp'
-  for unit in "$processor" "$heimdall" "$restart" "$broker" "$receiver_socket" "$api"; do
+  stop_loaded_units "$watchdog_timer" "$watchdog" "$restart" "$heimdall" "$api" || abort 'could not finish stopping VectorWarp'
+  for unit in "$watchdog_timer" "$watchdog" "$processor" "$heimdall" "$restart" "$broker" "$receiver_socket" "$api"; do
     [ "$(active_state "$unit")" = 0 ] || abort "$unit remains active"
     case "$unit" in
       *.service)

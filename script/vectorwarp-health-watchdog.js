@@ -36,6 +36,23 @@ function pid(unit) {
   catch (_) { return 0; }
 }
 
+function unitState(unit) {
+  try {
+    const out = systemctl('show', '--property=ActiveState', '--property=Result', unit);
+    const props = Object.fromEntries(out.split(/\r?\n/).filter(l => l.includes('=')).map(l => {
+      const i = l.indexOf('=');
+      return [l.slice(0, i), l.slice(i + 1)];
+    }));
+    return {activeState: props.ActiveState || null, result: props.Result || null};
+  } catch (_) {
+    return {activeState: null, result: null};
+  }
+}
+
+function apiIntentionallyStopped(apiState) {
+  return apiState.activeState === 'inactive' && apiState.result === 'success';
+}
+
 function resetFailed(...units) {
   const names = units.filter(Boolean);
   if (!names.length) return;
@@ -205,7 +222,9 @@ async function recover(configFile, baselineFrame) {
     throw new Error('active configuration is not valid');
   if (before.config.capture?.replay?.state === true)
     throw new Error('automatic receiver recovery is limited to live input');
-  systemctl('stop', PROCESSOR);
+  // Ignore PartOf= propagation so stopping a stalled processor during recovery
+  // never disarms vectorwarp-health-watchdog.timer before retry attempt #2.
+  systemctl('--job-mode=ignore-dependencies', 'stop', PROCESSOR);
   // SDK receivers reopen their own capture device at processor startup. Only
   // the externally owned Kraken ingress requires separate receiver recovery.
   if (before.config.capture?.device?.type !== 'Kraken')
@@ -239,9 +258,15 @@ async function startProcessor(configFile, baselineFrame, expectedRevision) {
   const revision = document.revision;
   if (expectedRevision !== undefined && revision !== expectedRevision)
     throw new Error('configuration revision changed during recovery; processor remains stopped');
+  const checkApiRunning = () => {
+    const apiState = unitState(API);
+    if (apiState.activeState === 'deactivating' || apiIntentionallyStopped(apiState))
+      throw new Error('API service is stopping or stopped; processor remains stopped');
+  };
   const localKraken = isLocalKraken(document.config);
   const localHeimdall = localKraken ? [HEIMDALL] : [];
   if (localKraken && !active(HEIMDALL)) {
+    checkApiRunning();
     await restartHeimdall();
   }
   const deadline = Date.now() + FRAME_RECOVERY_TIMEOUT_MS;
@@ -250,6 +275,7 @@ async function startProcessor(configFile, baselineFrame, expectedRevision) {
     const current = readConfig(configFile);
     if (current.revision !== revision)
       throw new Error('configuration revision changed while waiting to start processor');
+    checkApiRunning();
     resetFailed(PROCESSOR, ...localHeimdall);
     try { systemctl('start', PROCESSOR); } catch (error) { lastError = error; }
     if (active(PROCESSOR)) break;
@@ -298,6 +324,19 @@ async function main(argv = process.argv.slice(2)) {
   catch (error) { previous.lastProbeError = String(error.message).slice(0, 240); }
   if (!status) {
     const now = Date.now();
+    const apiState = unitState(API);
+    if (apiState.activeState === 'deactivating') {
+      writeState(stateFile, {...previous, status: 'api-stopping',
+        configRevision: document.revision, lastProbeAt: now, lastProbeReason: 'api-stopping'});
+      return;
+    }
+    if (!active(PROCESSOR) && apiIntentionallyStopped(apiState)) {
+      delete previous.lastProbeError;
+      writeState(stateFile, {...previous, status: 'idle', apiUnhealthySince: null,
+        unhealthySince: null, configRevision: document.revision,
+        lastProbeAt: now, lastProbeReason: 'api-stopped'});
+      return;
+    }
     const apiUnhealthySince = Number.isFinite(previous.apiUnhealthySince) ? previous.apiUnhealthySince : now;
     const recentAttempts = (previous.attempts || []).filter(ts => Number.isFinite(ts) && now - ts < RESTART_WINDOW_MS);
     const next = {...previous, apiUnhealthySince, attempts: recentAttempts,

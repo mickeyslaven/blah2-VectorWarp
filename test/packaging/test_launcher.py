@@ -84,7 +84,18 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual([call.args[0] for call in run.call_args_list[:3]], [
                 ['/usr/bin/systemctl', 'start', launcher.SOCKET],
                 ['/usr/bin/systemctl', 'start', launcher.BROKER],
-                ['/usr/bin/systemctl', 'start', launcher.API]])
+                ['/usr/bin/systemctl', '--job-mode=ignore-dependencies', 'start', launcher.API]])
+            wait_web.assert_called_once_with('http://127.0.0.1:3000/')
+
+    def test_web_open_never_pulls_in_processor_via_api_wants(self):
+        with patch.object(launcher.os, 'geteuid', return_value=0), \
+             patch.object(launcher, 'run', return_value=Mock(stdout='')) as run, \
+             patch.object(launcher, 'api_url', return_value='http://127.0.0.1:3000/'), \
+             patch.object(launcher, 'wait_web') as wait_web:
+            launcher.main(['_web'])
+            self.assertEqual([call.args[0] for call in run.call_args_list], [
+                ['/usr/bin/systemctl', 'start', launcher.SOCKET],
+                ['/usr/bin/systemctl', '--job-mode=ignore-dependencies', 'start', launcher.API]])
             wait_web.assert_called_once_with('http://127.0.0.1:3000/')
 
     def test_start_does_not_interrupt_already_running_radar(self):
@@ -124,6 +135,8 @@ class LauncherTests(unittest.TestCase):
     def test_stop_uses_exclusive_helper_without_shared_launcher_guard(self):
         self.guard.stop()
         def stopped(args, **kwargs):
+            if args[-1] in (launcher.SOCKET, launcher.WATCHDOG_TIMER):
+                return Mock(stdout='ActiveState=inactive\n')
             return Mock(stdout='ActiveState=inactive\nMainPID=0\n')
         with patch.object(launcher.os, 'geteuid', return_value=0), \
              patch.object(launcher, 'upgrade_guard') as guard, \
@@ -133,9 +146,40 @@ class LauncherTests(unittest.TestCase):
             guard.assert_not_called()
             process.assert_called_once_with([str(launcher.QUIESCE), 'manual-stop'], check=True)
             self.assertEqual([call.args[0][-1] for call in run.call_args_list],
-                             [launcher.API, launcher.PROCESSOR, 'vectorwarp-heimdall.service',
+                             [launcher.WATCHDOG_TIMER, launcher.WATCHDOG,
+                              launcher.API, launcher.PROCESSOR, 'vectorwarp-heimdall.service',
                               launcher.RESTART, launcher.BROKER, launcher.SOCKET])
             self.assertIn('web interface', self.output.getvalue())
+
+    def test_stop_fails_if_watchdog_timer_remains_active(self):
+        for state in ('active', 'activating', 'deactivating'):
+            with self.subTest(state=state):
+                def timer_busy(args, **kwargs):
+                    if args[-1] == launcher.WATCHDOG_TIMER:
+                        return Mock(stdout=f'ActiveState={state}\n')
+                    if args[-1] == launcher.SOCKET:
+                        return Mock(stdout='ActiveState=inactive\n')
+                    return Mock(stdout='ActiveState=inactive\nMainPID=0\n')
+                with patch.object(launcher.os, 'geteuid', return_value=0), \
+                     patch.object(launcher.subprocess, 'run'), \
+                     patch.object(launcher, 'run', side_effect=timer_busy):
+                    with self.assertRaisesRegex(RuntimeError, 'still running.*vectorwarp-health-watchdog.timer'):
+                        launcher.main(['stop'])
+                    self.assertNotIn('services stopped', self.output.getvalue())
+
+    def test_stop_fails_if_watchdog_service_remains_running(self):
+        def svc_busy(args, **kwargs):
+            if args[-1] == launcher.WATCHDOG:
+                return Mock(stdout='ActiveState=activating\nMainPID=91\n')
+            if args[-1] in (launcher.SOCKET, launcher.WATCHDOG_TIMER):
+                return Mock(stdout='ActiveState=inactive\n')
+            return Mock(stdout='ActiveState=inactive\nMainPID=0\n')
+        with patch.object(launcher.os, 'geteuid', return_value=0), \
+             patch.object(launcher.subprocess, 'run'), \
+             patch.object(launcher, 'run', side_effect=svc_busy):
+            with self.assertRaisesRegex(RuntimeError, 'still running.*vectorwarp-health-watchdog.service'):
+                launcher.main(['stop'])
+            self.assertNotIn('services stopped', self.output.getvalue())
 
     def test_stop_does_not_claim_success_if_a_service_remains_running(self):
         def busy(args, **kwargs):
@@ -173,12 +217,15 @@ class LauncherTests(unittest.TestCase):
             events.append(('systemctl', args))
             if args[:2] == [launcher.SYSTEMCTL, 'show']:
                 unit = args[-1]
-                if events[0][0] == 'quiesce' and unit in (launcher.API, launcher.PROCESSOR,
+                if events[0][0] == 'quiesce' and unit in (launcher.WATCHDOG_TIMER, launcher.WATCHDOG,
+                                                         launcher.API, launcher.PROCESSOR,
                                                          'vectorwarp-heimdall.service',
                                                          launcher.RESTART, launcher.BROKER,
                                                          launcher.SOCKET):
                     # All stop verification observations occur before guard.
                     if 'guard-enter' not in events:
+                        if unit in (launcher.SOCKET, launcher.WATCHDOG_TIMER):
+                            return Mock(stdout='ActiveState=inactive\n')
                         return Mock(stdout='ActiveState=inactive\nMainPID=0\n')
             return self.unit_reply(args, **kwargs)
         with patch.object(launcher.os, 'geteuid', return_value=0), \
@@ -189,7 +236,7 @@ class LauncherTests(unittest.TestCase):
              patch.object(launcher, 'wait_web'):
             launcher.main(['restart'])
         self.assertEqual(events[0][0], 'quiesce')
-        self.assertEqual(events[7], 'guard-enter')
+        self.assertEqual(events[9], 'guard-enter')
         self.assertEqual(events[-1], 'guard-exit')
 
     def test_restart_intervening_upgrade_leaves_stack_stopped(self):
@@ -201,7 +248,7 @@ class LauncherTests(unittest.TestCase):
              patch.object(launcher, 'upgrade_guard', side_effect=RuntimeError('package update')):
             with self.assertRaisesRegex(RuntimeError, 'package update'):
                 launcher.main(['restart'])
-            self.assertEqual(run.call_count, 6)
+            self.assertEqual(run.call_count, 8)
 
     def test_nonroot_start_uses_standard_administrator_authentication(self):
         with patch.object(launcher.os, 'geteuid', return_value=1000), \

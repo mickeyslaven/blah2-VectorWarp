@@ -33249,6 +33249,98 @@
           320941
         ]
       }
+    },
+    {
+      "owner": "Carbon stop/quiesce watchdog, SDR release & PR upgrade CI fix, 2026-12-23",
+      "purpose": "Stop and verify vectorwarp-health-watchdog.timer/.service during preinst manual-stop and upgrade (skipping legacy not-found units), add bounded transition waits in preinst, keep watchdog idle on intentionally stopped/stopping API while preserving retry #2 via --job-mode=ignore-dependencies, prevent vectorwarp-activate-web and vectorwarp open/start from pulling in processor/watchdog via API Wants=, guard API SIGTERM shutdown cleanup, and run real installed-service + published-release upgrade CI on every PR in release-packages.yml.",
+      "rejected_reuse": "Extends existing packaging/deb/preinst quiesce helper, script/vectorwarp launcher, script/vectorwarp-activate-web, script/vectorwarp-health-watchdog.js, script/test-package-upgrade.sh, and .github/workflows/release-packages.yml rather than introducing parallel lifecycle wrappers or workflows.",
+      "cleanup_plan": "Keep exact ceilings and permanent offline + real-systemd PR/release upgrade regression coverage across test/packaging/test_package_upgrade.py, test/packaging/test_launcher.py, script/vectorwarp-health-watchdog.test.js, test/packaging/installed_reinstall_test.py, script/test-installed-package.sh, script/test-package-upgrade.sh, and test/packaging/test_ci_workflows.py.",
+      "changes": {
+        "lines:contrib": [
+          367,
+          370
+        ],
+        "lines:packaging": [
+          1758,
+          1808
+        ],
+        "lines:script": [
+          31984,
+          32114
+        ],
+        "oversized_bytes:api/server.js": [
+          164664,
+          164780
+        ],
+        "context_characters:build-release/contracts": [
+          508915,
+          509072
+        ],
+        "context_characters:installation": [
+          191986,
+          193823
+        ],
+        "context_characters:installation/contracts": [
+          307987,
+          308103
+        ],
+        "context_characters:operational-tools": [
+          998232,
+          1006563
+        ],
+        "context_characters:operational-tools/contracts": [
+          1233812,
+          1233928
+        ],
+        "context_characters:production": [
+          12806659,
+          12817182
+        ],
+        "context_characters:runtime-api": [
+          871502,
+          871618
+        ],
+        "context_lines:installation": [
+          3762,
+          3811
+        ],
+        "context_lines:operational-tools": [
+          18576,
+          18708
+        ],
+        "context_lines:production": [
+          244476,
+          244663
+        ],
+        "context_tokens:build-release/contracts": [
+          121375,
+          121445
+        ],
+        "context_tokens:installation": [
+          50439,
+          50882
+        ],
+        "context_tokens:installation/contracts": [
+          72028,
+          72090
+        ],
+        "context_tokens:operational-tools": [
+          244949,
+          247012
+        ],
+        "context_tokens:operational-tools/contracts": [
+          294404,
+          294466
+        ],
+        "context_tokens:production": [
+          3210816,
+          3213428
+        ],
+        "context_tokens:runtime-api": [
+          209583,
+          209645
+        ]
+      }
     }
   ]
 }

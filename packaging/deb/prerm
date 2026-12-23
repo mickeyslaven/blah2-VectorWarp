@@ -4,8 +4,9 @@ set -e
 # Stop here only on removal/purge. Upgrade quiesce and state restoration are
 # handled by the incoming package's preinst and postinst.
 if [ "${1:-}" = remove ] && [ -d /run/systemd/system ]; then
-  systemctl stop vectorwarp-processor.service vectorwarp-heimdall.service \
-    vectorwarp-api.service vectorwarp-restart.service vectorwarp-health-watchdog.timer \
+  systemctl stop vectorwarp-health-watchdog.timer vectorwarp-health-watchdog.service \
+    vectorwarp-processor.service vectorwarp-heimdall.service \
+    vectorwarp-api.service vectorwarp-restart.service \
     vectorwarp-config-guard.path vectorwarp-sdrplay-build.service \
     vectorwarp-kraken-build.service vectorwarp-receiver.service \
     vectorwarp-receiver.socket >/dev/null 2>&1 || true

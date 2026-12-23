@@ -391,5 +391,6 @@ if __name__ == '__main__':
             raise SystemExit('usage: installed_service_test.py [--verify-replay]')
     except Exception:
         subprocess.run(['journalctl', '--no-pager', '-n', '100', '-u', 'vectorwarp-api.service',
-                        '-u', 'vectorwarp-receiver.service', '-u', 'vectorwarp-restart.service'])
+                        '-u', 'vectorwarp-receiver.service', '-u', 'vectorwarp-restart.service',
+                        '-u', 'vectorwarp-health-watchdog.service', '-u', 'vectorwarp-health-watchdog.timer'])
         raise

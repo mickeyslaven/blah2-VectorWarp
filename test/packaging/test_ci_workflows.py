@@ -136,6 +136,12 @@ class WorkflowContracts(unittest.TestCase):
                          "${{ github.event_name == 'pull_request' }}")
         self.assertEqual(release["jobs"]["verify"]["timeout-minutes"], "10")
         self.assertIn("github.event_name != 'pull_request'", release["jobs"]["package"]["if"])
+        pr_upgrade = release["jobs"]["pr-upgrade"]
+        self.assertEqual(pr_upgrade["if"], "always() && github.event_name == 'pull_request'")
+        pr_upgrade_run = "\n".join(step.get("run", "") for step in pr_upgrade["steps"])
+        self.assertIn("script/test-installed-package.sh", pr_upgrade_run)
+        self.assertIn("script/test-package-upgrade.sh", pr_upgrade_run)
+        self.assertNotIn("environment", pr_upgrade)
         self.assertEqual(workflow("macos-standalone.yml")["jobs"]["runtime"]["if"],
                          "github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full-matrix')")
         self.assertIn("github.event_name != 'pull_request'", workflow("homebrew.yml")["jobs"]["formula"]["if"])
