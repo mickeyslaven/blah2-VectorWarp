@@ -32,7 +32,8 @@ printf '%s\\n' "$*" >>"$UPGRADE_TEST_LOG"
 case "$1" in
   show)
     case "$2:$4" in
-      --property=ActiveState:vectorwarp-api.service) echo "${API_STATE:-inactive}" ;;
+      --property=ActiveState:vectorwarp-api.service)
+        if [ -f "$API_STATE_FILE" ]; then cat "$API_STATE_FILE"; else echo "${API_STATE:-inactive}"; fi ;;
       --property=ActiveState:vectorwarp-processor.service)
         if [ -f "${PROCESSOR_STATES_FILE:-}" ]; then
           IFS= read -r state < "$PROCESSOR_STATES_FILE" || state=inactive
@@ -84,13 +85,16 @@ case "$1" in
         vectorwarp-health-watchdog.timer|vectorwarp-health-watchdog.service)
           [ "${WATCHDOG_LOAD_STATE:-loaded}" != not-found ] || exit 5 ;;
       esac
+      [ "$target" != "${FAIL_STOP:-none}" ] || exit 1
+      if [ "$target" = vectorwarp-api.service ] && [ "${KEEP_API_ACTIVE:-0}" != 1 ]; then
+        echo inactive > "$API_STATE_FILE"
+      fi
       if [ "$target" = vectorwarp-health-watchdog.timer ] && [ "${KEEP_WATCHDOG_TIMER_ACTIVE:-0}" != 1 ]; then
         echo inactive > "$WATCHDOG_TIMER_STATE_FILE"
       fi
       if [ "$target" = vectorwarp-health-watchdog.service ] && [ "${KEEP_WATCHDOG_ACTIVE:-0}" != 1 ]; then
         echo inactive > "$WATCHDOG_STATE_FILE"
       fi
-      [ "$target" != "${FAIL_STOP:-none}" ] || exit 1
     done ;;
   daemon-reload|is-active) exit 0 ;;
   --job-mode=ignore-dependencies)
@@ -124,6 +128,7 @@ esac
         self.env = os.environ | {'PATH': f'{self.tools}:{os.environ["PATH"]}',
                                  'UPGRADE_TEST_LOG': str(self.log),
                                  'SOCKET_UNIT': str(self.socket_unit),
+                                 'API_STATE_FILE': str(self.base / 'api.state'),
                                  'SOCKET_STATE_FILE': str(self.base / 'socket.state'),
                                  'WATCHDOG_TIMER_STATE_FILE': str(self.base / 'watchdog-timer.state'),
                                  'WATCHDOG_STATE_FILE': str(self.base / 'watchdog.state'),
@@ -148,6 +153,8 @@ esac
         return script
 
     def call(self, script, *args, **state):
+        for stale in ('api.state', 'socket.state', 'watchdog-timer.state', 'watchdog.state'):
+            (self.base / stale).unlink(missing_ok=True)
         env = self.env | state
         return subprocess.run(['sh', str(script), *args], env=env, text=True,
                               capture_output=True, check=False, timeout=5)
