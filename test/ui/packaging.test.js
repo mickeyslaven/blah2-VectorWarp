@@ -270,7 +270,9 @@ assert.match(debPostinst, /\/opt\/vectorwarp\/libexec\/vectorwarp-activate-web/)
 const webActivation = read('script/vectorwarp-activate-web');
 assert.match(webActivation, /is-active --quiet vectorwarp-api\.service/);
 assert.match(webActivation, /is-active --quiet vectorwarp-receiver\.service/);
-assert.match(webActivation, /systemctl enable --now vectorwarp-api\.service/);
+assert.match(webActivation, /systemctl enable vectorwarp-api\.service/);
+assert.match(webActivation, /systemctl start vectorwarp-receiver\.socket/);
+assert.match(webActivation, /systemctl --job-mode=ignore-dependencies start vectorwarp-api\.service/);
 assert.doesNotMatch(debPostinst, /systemctl[^\n]*vectorwarp-processor\.service/);
 assert.match(rpmSpec, /%config\(noreplace\).*\/etc\/vectorwarp\/config\.yml/);
 const rpmPost = rpmSpec.match(/%post\n([\s\S]*?)\n%postun/)[1];

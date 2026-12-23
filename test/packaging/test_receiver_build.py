@@ -636,7 +636,7 @@ printf '%s\\n' "$*" >> "$ACTIVATION_LOG"
 case "$*" in
   'is-active --quiet vectorwarp-api.service') [ "$API_ACTIVE" = 1 ]; exit $? ;;
   'is-active --quiet vectorwarp-receiver.service') [ "$BROKER_ACTIVE" = 1 ]; exit $? ;;
-  'enable vectorwarp-api.service'|'enable --now vectorwarp-api.service')
+  'enable vectorwarp-api.service'|'start vectorwarp-receiver.socket'|'--job-mode=ignore-dependencies start vectorwarp-api.service')
     [ "$ENABLE_FAIL" != 1 ]; exit $? ;;
   *) exit 99 ;;
 esac
@@ -654,11 +654,14 @@ esac
                 self.assertEqual(result.returncode == 0, failure == 0)
                 if api_active or broker_active:
                     self.assertIn('enable vectorwarp-api.service', calls)
-                    self.assertNotIn('enable --now vectorwarp-api.service', calls)
+                    self.assertNotIn('--job-mode=ignore-dependencies start vectorwarp-api.service', calls)
                     self.assertIn('Do not refresh while a receiver-management action is running', result.stderr)
                     self.assertIn('systemctl restart vectorwarp-receiver.service && systemctl restart vectorwarp-api.service', result.stderr)
                 else:
-                    self.assertIn('enable --now vectorwarp-api.service', calls)
+                    self.assertIn('enable vectorwarp-api.service', calls)
+                    if failure == 0:
+                        self.assertIn('start vectorwarp-receiver.socket', calls)
+                        self.assertIn('--job-mode=ignore-dependencies start vectorwarp-api.service', calls)
                 self.assertFalse(any('vectorwarp-processor.service' in call for call in calls))
 
     def test_receiver_policy_symlink_is_rejected_before_staging_any_release(self):

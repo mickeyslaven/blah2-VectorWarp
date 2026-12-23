@@ -175,9 +175,21 @@ podman exec "$container" sh -c "$ecosystem_cmd" >"$evidence/ecosystem-after.tsv"
 cmp "$evidence/ecosystem-before.tsv" "$evidence/ecosystem-after.tsv" || die 'upgrade changed the host GNU Radio/UHD/SDRplay ecosystem'
 printf 'previous=%s\ncandidate=%s\n' "$before" "$after" >"$evidence/versions.txt"
 
-# Post-upgrade regression: on the upgraded live (non-replay) config, vectorwarp stop
-# must disarm the health watchdog so subsequent probes stay idle (api-stopped), and
-# vectorwarp open must keep radar processing stopped.
+# Post-upgrade regression: install a valid live (non-replay, setupRequired=false)
+# Usrp config so vectorwarp-health-watchdog.js exercises its live api-stopped path
+# rather than returning early for setup-required. Pause config-guard.path while
+# swapping config.yml directly.
+podman exec "$container" systemctl stop vectorwarp-config-guard.path vectorwarp-config-guard.service
+podman exec "$container" sh -c '
+  node=/opt/vectorwarp/runtime/node/bin/node
+  [ -x "$node" ] || node=/usr/bin/node
+  "$node" -e "
+    const fs = require(\"fs\");
+    const yaml = require(\"/opt/vectorwarp/current/api/node_modules/js-yaml\");
+    const {configurationForReceiver} = require(\"/opt/vectorwarp/current/api/config-store\");
+    fs.writeFileSync(\"/etc/vectorwarp/config.yml\", yaml.dump(configurationForReceiver(\"Usrp\")));
+  "
+'
 podman exec "$container" systemctl start vectorwarp-health-watchdog.timer
 podman exec "$container" vectorwarp stop >"$evidence/post-upgrade-stop.log" 2>&1
 for unit in vectorwarp-health-watchdog.timer vectorwarp-health-watchdog.service \

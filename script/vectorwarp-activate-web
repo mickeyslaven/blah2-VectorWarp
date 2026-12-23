@@ -17,4 +17,6 @@ if systemctl is-active --quiet vectorwarp-api.service ||
   exit 0
 fi
 
-systemctl enable --now vectorwarp-api.service
+systemctl enable vectorwarp-api.service
+systemctl start vectorwarp-receiver.socket
+systemctl --job-mode=ignore-dependencies start vectorwarp-api.service

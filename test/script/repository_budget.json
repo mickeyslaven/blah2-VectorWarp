@@ -33251,10 +33251,10 @@
       }
     },
     {
-      "owner": "Carbon stop/quiesce watchdog, SDR release & upgrade CI fix, 2026-12-23",
-      "purpose": "Stop and verify vectorwarp-health-watchdog.timer/.service during preinst manual-stop and upgrade (skipping legacy not-found units), add bounded transition waits in preinst, keep watchdog idle on intentionally stopped/stopping API while preserving retry #2 via --job-mode=ignore-dependencies, prevent vectorwarp open/start from pulling in processor via API Wants=, guard API SIGTERM shutdown cleanup, and add offline + real-systemd upgrade CI regressions.",
-      "rejected_reuse": "Extends existing packaging/deb/preinst quiesce helper, script/vectorwarp launcher, script/vectorwarp-health-watchdog.js, and script/test-package-upgrade.sh rather than introducing parallel lifecycle wrappers or workflows.",
-      "cleanup_plan": "Keep exact ceilings and permanent offline + real-systemd upgrade regression coverage across test/packaging/test_package_upgrade.py, test/packaging/test_launcher.py, script/vectorwarp-health-watchdog.test.js, test/packaging/installed_reinstall_test.py, script/test-installed-package.sh, and script/test-package-upgrade.sh.",
+      "owner": "Carbon stop/quiesce watchdog, SDR release & PR upgrade CI fix, 2026-12-23",
+      "purpose": "Stop and verify vectorwarp-health-watchdog.timer/.service during preinst manual-stop and upgrade (skipping legacy not-found units), add bounded transition waits in preinst, keep watchdog idle on intentionally stopped/stopping API while preserving retry #2 via --job-mode=ignore-dependencies, prevent vectorwarp-activate-web and vectorwarp open/start from pulling in processor/watchdog via API Wants=, guard API SIGTERM shutdown cleanup, and run real installed-service + published-release upgrade CI on every PR in release-packages.yml.",
+      "rejected_reuse": "Extends existing packaging/deb/preinst quiesce helper, script/vectorwarp launcher, script/vectorwarp-activate-web, script/vectorwarp-health-watchdog.js, script/test-package-upgrade.sh, and .github/workflows/release-packages.yml rather than introducing parallel lifecycle wrappers or workflows.",
+      "cleanup_plan": "Keep exact ceilings and permanent offline + real-systemd PR/release upgrade regression coverage across test/packaging/test_package_upgrade.py, test/packaging/test_launcher.py, script/vectorwarp-health-watchdog.test.js, test/packaging/installed_reinstall_test.py, script/test-installed-package.sh, script/test-package-upgrade.sh, and test/packaging/test_ci_workflows.py.",
       "changes": {
         "lines:contrib": [
           367,
@@ -33266,7 +33266,7 @@
         ],
         "lines:script": [
           31984,
-          32103
+          32117
         ],
         "oversized_bytes:api/server.js": [
           164664,
@@ -33286,7 +33286,7 @@
         ],
         "context_characters:operational-tools": [
           998232,
-          1005781
+          1006488
         ],
         "context_characters:operational-tools/contracts": [
           1233812,
@@ -33294,7 +33294,7 @@
         ],
         "context_characters:production": [
           12806659,
-          12816400
+          12817107
         ],
         "context_characters:runtime-api": [
           871502,
@@ -33306,11 +33306,11 @@
         ],
         "context_lines:operational-tools": [
           18576,
-          18697
+          18711
         ],
         "context_lines:production": [
           244476,
-          244652
+          244666
         ],
         "context_tokens:build-release/contracts": [
           121375,
@@ -33326,7 +33326,7 @@
         ],
         "context_tokens:operational-tools": [
           244949,
-          246802
+          247004
         ],
         "context_tokens:operational-tools/contracts": [
           294404,
@@ -33334,7 +33334,7 @@
         ],
         "context_tokens:production": [
           3210816,
-          3213218
+          3213420
         ],
         "context_tokens:runtime-api": [
           209583,
