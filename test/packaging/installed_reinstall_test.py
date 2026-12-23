@@ -77,8 +77,11 @@ STACK = ('vectorwarp-api.service', 'vectorwarp-processor.service',
 
 def stack_state():
     """A PID/state snapshot catches accidental service changes by readers."""
+    # Exclude the timer-triggered oneshot service here: while the stack is running,
+    # its 15s timer may legitimately tick during `vectorwarp status`/`logs`.
+    # assert_stopped_stack() and assert_web_only() still assert it is stopped.
     return {unit: (property_of(unit, 'ActiveState'), property_of(unit, 'MainPID'))
-            for unit in STACK}
+            for unit in STACK if unit != 'vectorwarp-health-watchdog.service'}
 
 
 def assert_web_only():

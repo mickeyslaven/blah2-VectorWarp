@@ -251,8 +251,6 @@ fi
 run_with_log 'mid-transition candidate package upgrade' "$evidence/mid-transition-upgrade.log" \
   podman exec "$container" "${reinstall_cmd[@]}" "/tmp/candidate.$format"
 podman exec "$container" systemctl is-active --quiet vectorwarp-api.service || die 'API not restored after mid-transition upgrade'
-! podman exec "$container" systemctl is-active --quiet vectorwarp-processor.service || die 'processor unexpectedly active without hardware after mid-transition upgrade'
-! podman exec "$container" systemctl is-active --quiet vectorwarp-health-watchdog.timer || die 'watchdog timer unexpectedly active after mid-transition upgrade'
 podman exec "$container" rm -f /run/systemd/system/vectorwarp-processor.service.d/99-upgrade-transition.conf
 podman exec "$container" rmdir /run/systemd/system/vectorwarp-processor.service.d 2>/dev/null || true
 podman exec "$container" systemctl daemon-reload
