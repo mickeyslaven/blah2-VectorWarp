@@ -129,6 +129,9 @@ config_before=$(podman exec "$container" sha256sum /etc/vectorwarp/config.yml | 
 podman exec "$container" test ! -e /etc/vectorwarp/config.yml.receiver-state.json || die 'published-package fixture unexpectedly has a receiver journal'
 podman exec "$container" systemctl enable --now vectorwarp-api.service vectorwarp-receiver.socket
 podman exec "$container" systemctl stop vectorwarp-processor.service vectorwarp-restart.service
+# Model a real previous-release host where vectorwarp-health-watchdog.timer stayed
+# active while the processor was stopped; candidate preinst must quiesce it cleanly.
+podman exec "$container" systemctl start vectorwarp-health-watchdog.timer >/dev/null 2>&1 || true
 run_with_log 'candidate package upgrade' "$evidence/candidate-upgrade.log" \
   podman exec "$container" "${install_cmd[@]}" "/tmp/candidate.$format"
 after=$(podman exec "$container" "${query_cmd[@]}" vectorwarp)
@@ -171,6 +174,82 @@ PY
 podman exec "$container" sh -c "$ecosystem_cmd" >"$evidence/ecosystem-after.tsv"
 cmp "$evidence/ecosystem-before.tsv" "$evidence/ecosystem-after.tsv" || die 'upgrade changed the host GNU Radio/UHD/SDRplay ecosystem'
 printf 'previous=%s\ncandidate=%s\n' "$before" "$after" >"$evidence/versions.txt"
+
+# Post-upgrade regression: on the upgraded live (non-replay) config, vectorwarp stop
+# must disarm the health watchdog so subsequent probes stay idle (api-stopped), and
+# vectorwarp open must keep radar processing stopped.
+podman exec "$container" systemctl start vectorwarp-health-watchdog.timer
+podman exec "$container" vectorwarp stop >"$evidence/post-upgrade-stop.log" 2>&1
+for unit in vectorwarp-health-watchdog.timer vectorwarp-health-watchdog.service \
+            vectorwarp-api.service vectorwarp-processor.service \
+            vectorwarp-heimdall.service vectorwarp-restart.service \
+            vectorwarp-receiver.service vectorwarp-receiver.socket; do
+  ! podman exec "$container" systemctl is-active --quiet "$unit" || die "unit remained active after post-upgrade vectorwarp stop: $unit"
+done
+podman exec "$container" rm -f /var/lib/vectorwarp-api/health-watchdog.json
+podman exec "$container" systemctl start vectorwarp-health-watchdog.service
+podman exec -i "$container" python3 - <<'PY'
+import json, time
+from pathlib import Path
+p = Path('/var/lib/vectorwarp-api/health-watchdog.json')
+st = json.loads(p.read_text())
+assert st.get('lastProbeReason') == 'api-stopped', st
+st['apiUnhealthySince'] = int(time.time() * 1000) - 60000
+p.write_text(json.dumps(st))
+PY
+podman exec "$container" systemctl start vectorwarp-health-watchdog.service
+podman exec -i "$container" python3 - <<'PY'
+import json
+from pathlib import Path
+st = json.loads(Path('/var/lib/vectorwarp-api/health-watchdog.json').read_text())
+assert st.get('lastProbeReason') == 'api-stopped', st
+PY
+! podman exec "$container" systemctl is-active --quiet vectorwarp-api.service || die 'watchdog resurrected stopped API after upgrade'
+! podman exec "$container" systemctl is-active --quiet vectorwarp-processor.service || die 'watchdog resurrected stopped processor after upgrade'
+podman exec "$container" vectorwarp open >"$evidence/post-upgrade-open.log" 2>&1
+podman exec "$container" systemctl is-active --quiet vectorwarp-api.service || die 'vectorwarp open did not start API after upgrade'
+! podman exec "$container" systemctl is-active --quiet vectorwarp-processor.service || die 'vectorwarp open unexpectedly started processor on live config'
+! podman exec "$container" systemctl is-active --quiet vectorwarp-health-watchdog.timer || die 'vectorwarp open unexpectedly started watchdog timer'
+
+# Mid-transition upgrade regression: package-manager upgrade invoked while
+# vectorwarp-processor.service is activating must wait cleanly instead of failing
+# immediately with "cannot inspect processor state".
+podman exec "$container" mkdir -p /run/systemd/system/vectorwarp-processor.service.d
+podman exec -i "$container" sh -c 'cat >/run/systemd/system/vectorwarp-processor.service.d/99-upgrade-transition.conf' <<'EOF'
+[Service]
+Type=simple
+WatchdogSec=0
+ExecCondition=
+ExecStartPre=/bin/sleep 3
+ExecStart=
+ExecStart=/bin/sleep 120
+EOF
+podman exec "$container" systemctl daemon-reload
+podman exec "$container" systemctl --no-block start vectorwarp-processor.service
+trans_deadline=$((SECONDS + 8))
+trans_state=
+while ((SECONDS < trans_deadline)); do
+  trans_state=$(podman exec "$container" systemctl show --property=ActiveState --value vectorwarp-processor.service)
+  [[ $trans_state == activating ]] && break
+  sleep .1
+done
+[[ $trans_state == activating ]] || die "expected processor activating before mid-transition upgrade, got: $trans_state"
+if [[ $format == deb ]]; then
+  reinstall_cmd=(env DEBIAN_FRONTEND=noninteractive apt-get --yes --reinstall -o Dpkg::Options::=--force-confold install)
+else
+  reinstall_cmd=(dnf --assumeyes --disablerepo='*' reinstall)
+fi
+run_with_log 'mid-transition candidate package upgrade' "$evidence/mid-transition-upgrade.log" \
+  podman exec "$container" "${reinstall_cmd[@]}" "/tmp/candidate.$format"
+podman exec "$container" systemctl is-active --quiet vectorwarp-api.service || die 'API not restored after mid-transition upgrade'
+podman exec "$container" systemctl is-active --quiet vectorwarp-processor.service || die 'processor not restored after mid-transition upgrade'
+podman exec "$container" systemctl is-active --quiet vectorwarp-health-watchdog.timer || die 'watchdog timer not restored after mid-transition upgrade'
+podman exec "$container" rm -f /run/systemd/system/vectorwarp-processor.service.d/99-upgrade-transition.conf
+podman exec "$container" rmdir /run/systemd/system/vectorwarp-processor.service.d 2>/dev/null || true
+podman exec "$container" systemctl daemon-reload
+podman exec "$container" vectorwarp stop >"$evidence/post-transition-stop.log" 2>&1
+! podman exec "$container" systemctl is-active --quiet vectorwarp-processor.service || die 'processor stayed active after final stop'
+! podman exec "$container" systemctl is-active --quiet vectorwarp-health-watchdog.timer || die 'watchdog timer stayed active after final stop'
 
 if $dragonos_fixture; then
   [[ $format == deb ]] || die 'DragonOS UHD fixture requires a DEB candidate'
