@@ -33341,6 +33341,54 @@
           209645
         ]
       }
+    },
+    {
+      "owner": "Carbon SuspiciousTrackLedger coincidence stall & bounded event track_keys fix, 2026-12-26",
+      "purpose": "Eliminate O(N^2 * K) Set(event.track_keys) rebuilds inside SuspiciousTrackLedger.findCoincidences(), enforce maximumTrackKeysPerEvent=512 with candidate protection and explicit evicted_event_track_keys accounting, preserve assessed/older event identity and clean up assessments on merge, replace array-copy prior scan in accept(), avoid double sample cloning in snapshot(), and add deterministic 128-track regression tests.",
+      "rejected_reuse": "Modifies api/suspicious-track-ledger.js and api/suspicious-track-ledger.test.js in place without introducing parallel coincidence or ledger modules.",
+      "cleanup_plan": "Maintain exact ceilings and permanent regression tests in api/suspicious-track-ledger.test.js (verified via Carbon oppositional review Round 2).",
+      "changes": {
+        "lines:api": [
+          42247,
+          42415
+        ],
+        "context_characters:evidence-api/contracts": [
+          194369,
+          201729
+        ],
+        "context_characters:production": [
+          12817182,
+          12824212
+        ],
+        "context_characters:runtime-api": [
+          871618,
+          878978
+        ],
+        "context_lines:evidence-api/contracts": [
+          3457,
+          3628
+        ],
+        "context_lines:production": [
+          244663,
+          244832
+        ],
+        "context_lines:runtime-api": [
+          16284,
+          16452
+        ],
+        "context_tokens:evidence-api/contracts": [
+          48259,
+          49902
+        ],
+        "context_tokens:production": [
+          3213428,
+          3215002
+        ],
+        "context_tokens:runtime-api": [
+          209645,
+          211288
+        ]
+      }
     }
   ]
 }
