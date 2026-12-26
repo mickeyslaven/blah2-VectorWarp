@@ -30,9 +30,21 @@ const DEFAULTS = Object.freeze({gapMs: 3000, coincidenceSlopMs: 3000,
   minimumDopplerMotionHz: 3, sameSiteDelayToleranceKm: .35,
   sameSiteNormalizedDopplerToleranceHz: 8, maximumSamplesPerTrack: 4096,
   maximumActiveTracks: 512, maximumRetainedTracks: 512,
-  maximumEvents: 256, maximumTotalSamples: 100000, maximumCandidateTracks: 128,
+  maximumEvents: 256, maximumTrackKeysPerEvent: 512,
+  maximumTotalSamples: 100000, maximumCandidateTracks: 128,
   maximumFileBytes: 32 * 1024 * 1024, coincidenceIntervalMs: 1000,
   persistIntervalMs: 300000});
+
+const sameSitePairKey = (leftChannel, rightChannel) =>
+  leftChannel < rightChannel ? `${leftChannel}\0${rightChannel}` : `${rightChannel}\0${leftChannel}`;
+
+function trackKeyTimestamp(key) {
+  if (typeof key !== 'string') return -Infinity;
+  const separator = key.lastIndexOf(':');
+  if (separator < 0 || separator === key.length - 1) return -Infinity;
+  const parsed = Number(key.slice(separator + 1));
+  return Number.isFinite(parsed) ? parsed : -Infinity;
+}
 
 const SAMPLE_FIELDS = ['timestamp', 'state', 'measured', 'delay_km', 'doppler_hz',
   'association_count', 'confidence', 'snr_db', 'capture_epoch',
@@ -91,7 +103,8 @@ class SuspiciousTrackLedger {
     this.assessments = new Map();
     this.counters = {accepted_frames: 0, accepted_samples: 0, invalid_frames: 0,
       invalid_samples: 0, truncated_track_samples: 0, evicted_active_tracks: 0,
-      evicted_retained_tracks: 0, evicted_events: 0, persistence_errors: 0};
+      evicted_retained_tracks: 0, evicted_events: 0, evicted_event_track_keys: 0,
+      persistence_errors: 0};
     this.lastPersistAt = 0;
     this.lastCoincidenceAt = 0;
     this._dirty = false;
@@ -111,6 +124,7 @@ class SuspiciousTrackLedger {
       this.events = Array.isArray(value.events) ? value.events : [];
       this.assessments = new Map((value.assessments || []).map(item => [item.event_id, item]));
       Object.assign(this.counters, value.counters || {});
+      this.enforceBounds();
     } catch (error) {
       if (error.code !== 'ENOENT') this.counters.persistence_errors += 1;
     }
@@ -162,7 +176,10 @@ class SuspiciousTrackLedger {
       }
       if (track.samples.at(-1)?.timestamp === frame.timestamp) continue;
       const delayKm = item.delay * kmPerBin;
-      const prior = [...track.samples].reverse().find(sample => sample.measured !== false);
+      let prior = null;
+      for (let i = track.samples.length - 1; i >= 0; i -= 1) {
+        if (track.samples[i].measured !== false) { prior = track.samples[i]; break; }
+      }
       if (item.measured !== false && prior) {
         track.delay_motion_km += Math.abs(delayKm - prior.delay_km);
         track.doppler_motion_hz += Math.abs(item.doppler - prior.doppler_hz);
@@ -231,17 +248,85 @@ class SuspiciousTrackLedger {
     // the inverse index once, then preserve the same connected-component merge
     // semantics with constant-time lookups.
     const eventByTrackKey = new Map();
-    for (const event of this.events)
+    const eventOrder = new Map();
+    for (let index = 0; index < this.events.length; index += 1) {
+      const event = this.events[index];
+      eventOrder.set(event, index);
       for (const key of event.track_keys || []) eventByTrackKey.set(key, event);
+    }
+    const eventSets = new Map();
+    const sameSitePairsMap = new Map();
+    const touched = new Set();
+    const removedEvents = new Set();
+    const sameSitePairsFor = event => {
+      let pairs = sameSitePairsMap.get(event);
+      if (!pairs) {
+        pairs = new Set();
+        for (const item of event.same_site_consistency || []) {
+          if (Array.isArray(item?.channels) && item.channels.length >= 2)
+            pairs.add(sameSitePairKey(item.channels[0], item.channels[1]));
+        }
+        sameSitePairsMap.set(event, pairs);
+      }
+      return pairs;
+    };
+    const stateFor = event => {
+      let state = eventSets.get(event);
+      if (!state) {
+        state = {
+          trackKeys: new Set(event.track_keys || []),
+          channels: new Set(event.channels || []),
+          sites: new Set((event.distinct_transmitter_sites || []).filter(Boolean)),
+        };
+        eventSets.set(event, state);
+      }
+      return state;
+    };
+    const preferredMergeTarget = (first, second) => {
+      const firstAssessed = this.assessments.has(first.event_id);
+      const secondAssessed = this.assessments.has(second.event_id);
+      if (firstAssessed !== secondAssessed) return firstAssessed ? [first, second] : [second, first];
+      const firstCreated = finite(first.created_at) ? first.created_at : Infinity;
+      const secondCreated = finite(second.created_at) ? second.created_at : Infinity;
+      if (firstCreated !== secondCreated) return firstCreated < secondCreated ? [first, second] : [second, first];
+      const firstOrd = eventOrder.get(first) ?? Infinity;
+      const secondOrd = eventOrder.get(second) ?? Infinity;
+      return firstOrd <= secondOrd ? [first, second] : [second, first];
+    };
     const mergeEvents = (event, other) => {
       if (!other || event === other) return event;
-      event.track_keys.push(...other.track_keys);
-      event.channels.push(...other.channels);
-      event.distinct_transmitter_sites.push(...other.distinct_transmitter_sites);
-      event.same_site_consistency.push(...other.same_site_consistency);
-      for (const key of other.track_keys) eventByTrackKey.set(key, event);
-      const index = this.events.indexOf(other);
-      if (index >= 0) this.events.splice(index, 1);
+      const targetState = stateFor(event);
+      const targetSameSite = sameSitePairsFor(event);
+      const otherState = eventSets.get(other);
+      const otherKeys = otherState ? otherState.trackKeys : (other.track_keys || []);
+      const otherChannels = otherState ? otherState.channels : (other.channels || []);
+      const otherSites = otherState ? otherState.sites : (other.distinct_transmitter_sites || []);
+      for (const key of otherKeys) {
+        targetState.trackKeys.add(key);
+        eventByTrackKey.set(key, event);
+      }
+      for (const channel of otherChannels) targetState.channels.add(channel);
+      for (const site of otherSites) if (site) targetState.sites.add(site);
+      for (const item of other.same_site_consistency || []) {
+        if (!Array.isArray(item?.channels) || item.channels.length < 2) continue;
+        const pairKey = sameSitePairKey(item.channels[0], item.channels[1]);
+        if (!targetSameSite.has(pairKey)) {
+          targetSameSite.add(pairKey);
+          event.same_site_consistency.push(item);
+        }
+      }
+      if (this.assessments.has(other.event_id)) {
+        if (!this.assessments.has(event.event_id)) {
+          const transferred = {...this.assessments.get(other.event_id), event_id: event.event_id};
+          this.assessments.set(event.event_id, transferred);
+        }
+        if (other.event_id !== event.event_id) this.assessments.delete(other.event_id);
+      }
+      removedEvents.add(other);
+      touched.delete(other);
+      eventSets.delete(other);
+      sameSitePairsMap.delete(other);
+      touched.add(event);
       return event;
     };
     for (let leftIndex = 0; leftIndex < tracks.length; leftIndex += 1)
@@ -254,6 +339,21 @@ class SuspiciousTrackLedger {
         if (sameSite && !sameSite.consistent) continue;
         const leftEvent = eventByTrackKey.get(left.track_key);
         const rightEvent = eventByTrackKey.get(right.track_key);
+        if (leftEvent && leftEvent === rightEvent) {
+          // Both tracks are already members of this connected component. Avoid
+          // copying event.track_keys on every pair inside the O(N^2) loop.
+          if (sameSite) {
+            const pairs = sameSitePairsFor(leftEvent);
+            const pairKey = sameSitePairKey(left.channel, right.channel);
+            if (!pairs.has(pairKey)) {
+              pairs.add(pairKey);
+              leftEvent.same_site_consistency.push({channels: [left.channel, right.channel], ...sameSite});
+              leftEvent.updated_at = this.now();
+              this._dirty = true;
+            }
+          }
+          continue;
+        }
         let event = leftEvent || rightEvent;
         if (!event) {
           event = {event_id: eventId([left.track_key, right.track_key]),
@@ -261,23 +361,46 @@ class SuspiciousTrackLedger {
             status: 'radar-only-candidate', truth_used_for_selection: false,
             track_keys: [], channels: [], distinct_transmitter_sites: [],
             same_site_consistency: []};
+          eventOrder.set(event, this.events.length);
           this.events.push(event);
-        } else mergeEvents(event, leftEvent === event ? rightEvent : leftEvent);
+        } else if (leftEvent && rightEvent && leftEvent !== rightEvent) {
+          const [keeper, absorbed] = preferredMergeTarget(leftEvent, rightEvent);
+          event = mergeEvents(keeper, absorbed);
+        }
+        const state = stateFor(event);
         event.updated_at = this.now();
-        event.track_keys = [...new Set([...event.track_keys, left.track_key, right.track_key])];
-        event.channels = [...new Set([...event.channels, left.channel, right.channel])];
-        event.distinct_transmitter_sites = [...new Set([...event.distinct_transmitter_sites,
-          left.transmitter_site, right.transmitter_site].filter(Boolean))];
+        state.trackKeys.add(left.track_key);
+        state.trackKeys.add(right.track_key);
+        state.channels.add(left.channel);
+        state.channels.add(right.channel);
+        if (left.transmitter_site) state.sites.add(left.transmitter_site);
+        if (right.transmitter_site) state.sites.add(right.transmitter_site);
         eventByTrackKey.set(left.track_key, event);
         eventByTrackKey.set(right.track_key, event);
-        if (sameSite && !event.same_site_consistency.some(item =>
-            item.channels.includes(left.channel) && item.channels.includes(right.channel)))
-          event.same_site_consistency.push({channels: [left.channel, right.channel], ...sameSite});
-        event.evidence_class = event.distinct_transmitter_sites.length >= 2 ?
-          'multiple-distinct-bistatic-geometries' : 'co-sited-frequency-corroboration';
+        if (sameSite) {
+          const pairs = sameSitePairsFor(event);
+          const pairKey = sameSitePairKey(left.channel, right.channel);
+          if (!pairs.has(pairKey)) {
+            pairs.add(pairKey);
+            event.same_site_consistency.push({channels: [left.channel, right.channel], ...sameSite});
+          }
+        }
+        touched.add(event);
         this._dirty = true;
       }
-    this.enforceBounds();
+    if (removedEvents.size) {
+      this.events = this.events.filter(event => !removedEvents.has(event));
+    }
+    for (const event of touched) {
+      const state = eventSets.get(event);
+      if (!state) continue;
+      event.track_keys = [...state.trackKeys];
+      event.channels = [...state.channels];
+      event.distinct_transmitter_sites = [...state.sites];
+      event.evidence_class = event.distinct_transmitter_sites.length >= 2 ?
+        'multiple-distinct-bistatic-geometries' : 'co-sited-frequency-corroboration';
+    }
+    this.enforceBounds(new Set(tracks.map(track => track.track_key)));
   }
 
   attachTruthAssessment(eventIdValue, assessment) {
@@ -287,7 +410,7 @@ class SuspiciousTrackLedger {
     this.assessments.set(eventIdValue, row); this._dirty = true; this.maybePersist(true); return true;
   }
 
-  enforceBounds() {
+  enforceBounds(protectedKeys = null) {
     while (this.active.size > this.options.maximumActiveTracks) {
       const oldest = [...this.active.entries()].sort((a, b) => a[1].last_at - b[1].last_at)[0];
       this.active.delete(oldest[0]); this.counters.evicted_active_tracks += 1;
@@ -308,12 +431,60 @@ class SuspiciousTrackLedger {
       const removed = this.events.shift(); this.assessments.delete(removed.event_id);
       this.counters.evicted_events += 1;
     }
+    const maxTrackKeysPerEvent = Number.isInteger(this.options.maximumTrackKeysPerEvent) &&
+      this.options.maximumTrackKeysPerEvent >= 2 ?
+      this.options.maximumTrackKeysPerEvent : DEFAULTS.maximumTrackKeysPerEvent;
+    let resolvedProtected = protectedKeys;
+    const getProtected = () => {
+      if (resolvedProtected !== null) return resolvedProtected;
+      resolvedProtected = new Set();
+      for (const track of this.active.values()) resolvedProtected.add(track.key);
+      const topRetained = this.retained
+        .slice()
+        .sort((left, right) => right.last_at - left.last_at)
+        .slice(0, this.options.maximumCandidateTracks);
+      for (const track of topRetained) resolvedProtected.add(track.track_key);
+      return resolvedProtected;
+    };
+    for (const event of this.events) {
+      if (!Array.isArray(event?.track_keys) || event.track_keys.length <= maxTrackKeysPerEvent) continue;
+      const prot = getProtected();
+      // Deduplicate legacy duplicate keys (keeping latest occurrence) before
+      // measuring excess so duplicates cannot displace distinct retained keys.
+      const deduped = [];
+      const seenKey = new Set();
+      for (let index = event.track_keys.length - 1; index >= 0; index -= 1) {
+        const key = event.track_keys[index];
+        if (seenKey.has(key)) continue;
+        seenKey.add(key);
+        deduped.push({key, index, ts: trackKeyTimestamp(key), protected: prot.has(key) ? 1 : 0});
+      }
+      deduped.reverse();
+      if (deduped.length <= maxTrackKeysPerEvent) {
+        if (deduped.length !== event.track_keys.length) {
+          event.track_keys = deduped.map(item => item.key);
+          this._dirty = true;
+        }
+        continue;
+      }
+      const excess = deduped.length - maxTrackKeysPerEvent;
+      deduped.sort((left, right) =>
+        (left.protected - right.protected) || (left.ts - right.ts) || (left.index - right.index));
+      const kept = deduped.slice(-maxTrackKeysPerEvent).sort((left, right) => left.index - right.index);
+      event.track_keys = kept.map(item => item.key);
+      this.counters.evicted_event_track_keys += excess;
+      this._dirty = true;
+    }
   }
 
   snapshot({includeSamples = false} = {}) {
     const tracks = [...this.retained, ...[...this.active.values()]
-      .filter(track => this.eligible(track)).map(track => publicTrack(track))];
-    const compact = track => includeSamples ? clone(track) : {...clone(track), samples: undefined};
+      .filter(track => this.eligible(track)).map(track => publicTrack(track, includeSamples))];
+    const compact = track => {
+      if (includeSamples) return clone(track);
+      const {samples: _omit, ...rest} = track;
+      return clone(rest);
+    };
     return {schema: 'vectorwarp-suspicious-track-ledger-v1',
       selection_policy: 'truth-blind-radar-kinematics-and-cross-illuminator-consistency',
       decision_effect: 'observation-only', bounds: clone(this.options),
