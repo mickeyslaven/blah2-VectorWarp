@@ -5,6 +5,7 @@ const {inverse} = require('./bistatic-geolocation');
 const {envelopeCandidates, constrainWithBearing, EnvelopePersistence} = require('./altitude-envelope-fusion');
 const {boundedMotionTrajectory, continuousReachable, continuousTripleReachable, continuousSequenceFeasible} = require('./bounded-motion-feasibility');
 const {MultiFrameBranchResolver, jacobianDet3, sameOrientationConvexBasin, dopplerVelocityStepCheck} = require('./multi-frame-branch-resolver');
+const {HorizontalClutterQuarantine} = require('./horizontal-clutter-quarantine');
 
 const C_KM_S = 299792.458;
 const finite = value => typeof value === 'number' && Number.isFinite(value);
@@ -2486,7 +2487,7 @@ class CrossFrequencySupportTracker {
 }
 
 class MultiIlluminatorTrackFuser {
-  constructor(config, {maxSpeedMps = null, maxAccelerationMps2 = 80, maximumCoastSeconds = 10} = {}) {
+  constructor(config, {maxSpeedMps = null, maxAccelerationMps2 = 80, maximumCoastSeconds = 10, horizontalClutterQuarantine = undefined} = {}) {
     this.config = config;
     const cfgSpeed = config?.process?.multi_illuminator?.localization?.maximumSpeedMps;
     const resolvedSpeed = numeric(maxSpeedMps) && Number(maxSpeedMps) > 0 ? Number(maxSpeedMps) :
@@ -2513,6 +2514,7 @@ class MultiIlluminatorTrackFuser {
     this.branchResolver = new MultiFrameBranchResolver({maxSpeedKmS: this.maxSpeedKmS,
       maxAccelerationKmS2: this.maxAccelerationKmS2, maxVerticalSpeedMps: resolvedVertSpeed,
       requiredHits: this.m, windowSize: this.n, maximumCoastSeconds: this.maximumCoastSeconds});
+    this.horizontalClutterQuarantine = new HorizontalClutterQuarantine(horizontalClutterQuarantine);
   }
   updateConfig(config) {
     const prevGeo = geographicContext(this.config);
@@ -2599,6 +2601,7 @@ class MultiIlluminatorTrackFuser {
     this.lastCaptureEnd = null;
     this.lastReceiptAt = null; this.maxObservedCohortSites = 0;
     this.crossFrequencySupport.reset(); this.envelopePersistence.reset();
+    this.horizontalClutterQuarantine?.reset();
   }
   snapshot(now = Date.now()) {
     if (!this.lastResult) return null;
@@ -2615,6 +2618,7 @@ class MultiIlluminatorTrackFuser {
       available: false, operational_localization: false, horizontal_localization: false,
       reason: 'Fused input cohorts stopped; stale tracks expired.', tracks: [],
       position_candidates: [],
+      horizontal_clutter_quarantine: this.horizontalClutterQuarantine.summary(this.lastResult.timestamp ?? null, 0),
       cross_frequency_support: crossFrequencySupport,
       hypotheses: this.lastResult.hypotheses.map(item => ({...item, resolved: false, horizontal_qualified: false,
         diagnostic_reasons: [...new Set([...(item.diagnostic_reasons || []), 'stale-input-cohort'])]}))};
@@ -2669,6 +2673,7 @@ class MultiIlluminatorTrackFuser {
   unavailable(reason, source = this.lastResult) {
     this.lastResult = {...source, available: false, operational_localization: false,
       horizontal_localization: false,
+      horizontal_clutter_quarantine: this.horizontalClutterQuarantine.summary(source?.timestamp ?? null, 0),
       reason, tracks: [], hypotheses: [], position_candidates: []};
     return this.lastResult;
   }
@@ -2739,6 +2744,7 @@ class MultiIlluminatorTrackFuser {
         return this.unavailable('Previously consumed capture epoch was replayed.');
       this.tracks.clear(); this.branchResolver?.reset(); this.lastResult = null;
       this.envelopePersistence.reset();
+      this.horizontalClutterQuarantine.reset();
       this.seenCaptureIntervals.clear(); this.seenEvidenceItems.clear(); this.observedSupportSeqs.clear();
       this.recentActiveTracks.clear(); this.lastCaptureEnd = null;
     }
@@ -2795,8 +2801,10 @@ class MultiIlluminatorTrackFuser {
     }
     while (this.recentActiveTracks.size > 1024)
       this.recentActiveTracks.delete(this.recentActiveTracks.keys().next().value);
-    for (const [id, track] of this.tracks) if ((timestamp - track.timestamp) / 1000 > this.maximumCoastSeconds)
+    for (const [id, track] of this.tracks) if ((timestamp - track.timestamp) / 1000 > this.maximumCoastSeconds) {
+      this.horizontalClutterQuarantine.recordRetiredTrack(track, timestamp);
       this.tracks.delete(id);
+    }
     const hypotheses = result.hypotheses.map((item, index) => ({...item, index,
       diagnostic_reasons: [...item.diagnostic_reasons]}));
     const observation = hypothesis => ({timestamp,
@@ -3249,6 +3257,7 @@ class MultiIlluminatorTrackFuser {
         witness_iterations: pair.witness?.iterations ?? 0,
         current_mahalanobis_distance: pair.witness?.currentMahalanobisDistance ?? 0};
       if (pair.track.hits.filter(Boolean).length >= this.m) pair.track.confirmed = true;
+      this.horizontalClutterQuarantine.updateTrackMeasurement(pair.track, pair.point, pair.hypothesis, timestamp);
     }
     // Confirmed-track fade continuation (N-channel general): once a 3D track is ALREADY confirmed
     // on 4+ sites, allow it to stay FUSED_ACTIVE across single-channel fades using a UNIQUE matching
@@ -3463,6 +3472,7 @@ class MultiIlluminatorTrackFuser {
             witness_iterations: pair.witness?.iterations ?? 0,
             current_mahalanobis_distance: pair.witness?.currentMahalanobisDistance ?? 0,
           };
+          this.horizontalClutterQuarantine.updateTrackMeasurement(pair.track, pair.point, pair.hypothesis, timestamp);
         }
       }
     }
@@ -3530,11 +3540,15 @@ class MultiIlluminatorTrackFuser {
         }
       }
       recordSequences(newTrack, hypothesis, {credit: true});
+      this.horizontalClutterQuarantine.initTrackState(newTrack, initPoint, timestamp, brMeta);
       this.tracks.set(id, newTrack);
     }
-    for (const [id, track] of this.tracks)
-      if (track.misses > this.deleteAfter) this.tracks.delete(id);
+    for (const [id, track] of this.tracks) if (track.misses > this.deleteAfter) {
+      this.horizontalClutterQuarantine.recordRetiredTrack(track, timestamp);
+      this.tracks.delete(id);
+    }
     const receiver = this.config?.location?.rx;
+    let clutterSuppressedCount = 0;
     const tracks = [...this.tracks.values()].map(track => {
       const isHoriz = track.hypothesis.horizontal_qualified === true && !track.hypothesis.resolved;
       const elapsed = (timestamp - track.timestamp) / 1000;
@@ -3562,11 +3576,26 @@ class MultiIlluminatorTrackFuser {
       if (!track.misses) {
         track.lastMeasurementQualified = finite(uncertainty.horizontal_sigma_km) &&
           uncertainty.horizontal_sigma_km <= pubHorizCeiling;
+        this.horizontalClutterQuarantine.observePublicationQualification(track, track.lastMeasurementQualified);
       }
       // H3: Never resurrect an unqualified measurement as a qualified COASTING track when the next frame misses!
       const exceedsHorizCeiling = track.lastMeasurementQualified === false ||
         (!track.misses && (!finite(uncertainty.horizontal_sigma_km) || uncertainty.horizontal_sigma_km > pubHorizCeiling));
-      const state = (track.confirmed && !exceedsHorizCeiling) ?
+      let clutterCheck;
+      if (!track.misses) {
+        clutterCheck = (track.confirmed && !exceedsHorizCeiling && isHoriz)
+          ? this.horizontalClutterQuarantine.shouldQuarantine(track, track.point, effSpeedKmS, timestamp)
+          : {quarantined: false, episodes: 0};
+        track.lastMeasurementQuarantined = clutterCheck.quarantined;
+        track.lastMeasurementQuarantineEpisodes = clutterCheck.episodes;
+      } else {
+        // Mirror H3: never let coasting dead-reckoning un-quarantine a suppressed clutter track without a new measurement.
+        const latched = track.lastMeasurementQuarantined === true && isHoriz;
+        clutterCheck = {quarantined: latched, episodes: latched ? (track.lastMeasurementQuarantineEpisodes || 0) : 0};
+      }
+      if (clutterCheck.quarantined) clutterSuppressedCount += 1;
+      const qualified = track.confirmed && !exceedsHorizCeiling && !clutterCheck.quarantined;
+      const state = qualified ?
         (isHoriz ? (track.misses ? 'FUSED_HORIZONTAL_COASTING' : 'FUSED_HORIZONTAL_ACTIVE') :
           (track.misses ? 'FUSED_COASTING' : 'FUSED_ACTIVE')) :
         'FUSED_CANDIDATE';
@@ -3578,8 +3607,10 @@ class MultiIlluminatorTrackFuser {
         local_east_km: point[0], local_north_km: point[1], local_up_km: point[2],
         timestamp, measurement_timestamp: track.timestamp,
         coast_age_seconds: elapsed,
-        bounded_coast: track.confirmed && track.misses > 0 && elapsed <= 5,
-        qualification: {qualified: track.confirmed && !exceedsHorizCeiling, mode: isHoriz ? 'horizontal-only' : '3d'},
+        bounded_coast: qualified && track.misses > 0 && elapsed <= 5,
+        qualification: {qualified, mode: isHoriz ? 'horizontal-only' : '3d',
+          ...(clutterCheck.quarantined ? {reason: 'horizontal-clutter-quarantine', hotspot_episodes: clutterCheck.episodes} : {})},
+        ...(clutterCheck.quarantined ? {clutter_quarantined: true} : {}),
         velocity_east_km_s: effVel[0], velocity_north_km_s: effVel[1], velocity_up_km_s: isHoriz ? null : effVel[2],
         speed_m_s: effSpeedKmS * 1000,
         motion_association: track.motionAssociation ?? null,
@@ -3598,7 +3629,8 @@ class MultiIlluminatorTrackFuser {
     if (typeof result._buildEnvelopes === 'function') {
       const primaryClaimedKeys = new Set();
       for (const t of tracks) {
-        if (t.state === 'FUSED_ACTIVE' || t.state === 'FUSED_HORIZONTAL_ACTIVE') {
+        if (t.state === 'FUSED_ACTIVE' || t.state === 'FUSED_HORIZONTAL_ACTIVE' ||
+            (t.clutter_quarantined === true && !t.misses)) {
           for (const c of (t.contributors || [])) primaryClaimedKeys.add(`${c.illuminator}:${c.track_id}`);
         }
       }
@@ -3611,6 +3643,7 @@ class MultiIlluminatorTrackFuser {
         result.envelope_computation?.truncated === false);
     this.lastResult = {...result, operational_localization: tracks.some(item => item.state === 'FUSED_ACTIVE'),
       horizontal_localization: tracks.some(item => item.state === 'FUSED_HORIZONTAL_ACTIVE'),
+      horizontal_clutter_quarantine: this.horizontalClutterQuarantine.summary(timestamp, clutterSuppressedCount),
       motion_association_computation: {covariance_feasibility_attempts: covarianceAttempts,
         attempt_limit: COVARIANCE_ATTEMPT_LIMIT, attempt_budget_exhausted: covarianceAttemptBudgetExhausted,
         iteration_limit_per_attempt: 128, history_observation_limit: 8,

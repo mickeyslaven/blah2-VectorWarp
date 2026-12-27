@@ -744,6 +744,10 @@ class MultiFrameBranchResolver {
         ...item,
         point: pair.witness ? pair.witness.points[idx] : (item.point ?? item.center),
       }));
+      if (Array.isArray(pair.bt.originEnu) && Array.isArray(pair.point)) {
+        const brExc = Math.hypot(pair.point[0] - pair.bt.originEnu[0], pair.point[1] - pair.bt.originEnu[1]);
+        if (finite(brExc) && brExc > (pair.bt.maxExcursionKm || 0)) pair.bt.maxExcursionKm = brExc;
+      }
       if (pair.bt.motionHistory.length > MAX_HISTORY) {
         pair.bt.motionHistory = pair.bt.motionHistory.slice(-MAX_HISTORY);
         pair.bt.motionHistory[0].fixed = true;
@@ -816,6 +820,8 @@ class MultiFrameBranchResolver {
         velocityKnown: false,
         velocityIntervalSeconds: null,
         firstTimestamp: timestamp,
+        originEnu: [hPosNew[0], hPosNew[1]],
+        maxExcursionKm: 0,
         timestamp,
         hits: [true],
         measuredHits: [(h.active_support ?? h.support) >= 4],
@@ -1237,6 +1243,9 @@ class MultiFrameBranchResolver {
         horizontal_only: verticalMirrorOnly,
         mirror_horizontal_spread_km: verticalMirrorOnly ? Number(maxVerticalMirrorDHoriz.toFixed(4)) : 0,
         motion_history: cand.bt.motionHistory,
+        origin_enu: cand.bt.originEnu,
+        birth_timestamp: cand.bt.firstTimestamp,
+        max_excursion_km: cand.bt.maxExcursionKm || 0,
         motion_association: cand.bt.motionAssociation,
         velocity: cand.bt.velocity,
         velocity_known: cand.bt.velocityKnown,
