@@ -33389,6 +33389,126 @@
           211288
         ]
       }
+    },
+    {
+      "owner": "Causal horizontal clutter recurrence quarantine, 2026-12-27",
+      "purpose": "Add causal, truth-blind spatial recurrence quarantine (api/horizontal-clutter-quarantine.js) for intermittent horizontal-only clutter hotspots in MultiIlluminatorTrackFuser, preserving pre-truncation branch origin/excursion in MultiFrameBranchResolver, preventing quarantined-only local snapshots from outranking qualified federation in node-federation.js, and adding unit + end-to-end regression tests (Carbon oppositional review Round 3 APPROVED).",
+      "rejected_reuse": "Extracted into a focused 255-line module (api/horizontal-clutter-quarantine.js) rather than adding inline state to the already-oversized api/multi-illuminator-track-fusion.js, keeping fuser hooks minimal and independently testable.",
+      "cleanup_plan": "Retain horizontal clutter quarantine and permanent regressions in api/horizontal-clutter-quarantine.test.js; consolidate multi-illuminator-track-fusion.js submodules in a dedicated refactor PR.",
+      "changes": {
+        "context_characters:build-release/contracts": [
+          509072,
+          509125
+        ],
+        "context_characters:geolocation-api": [
+          447872,
+          450291
+        ],
+        "context_characters:geolocation-api/contracts": [
+          96650,
+          109347
+        ],
+        "context_characters:production": [
+          12824212,
+          12839427
+        ],
+        "context_characters:replay-evidence-tools/contracts": [
+          336404,
+          336457
+        ],
+        "context_characters:runtime-api": [
+          878978,
+          891774
+        ],
+        "context_characters:runtime-api/contracts": [
+          1337907,
+          1340326
+        ],
+        "context_contract:geolocation-api->api/horizontal-clutter-quarantine.js": [
+          0,
+          1
+        ],
+        "context_files:geolocation-api/contracts": [
+          2,
+          3
+        ],
+        "context_files:production": [
+          706,
+          707
+        ],
+        "context_files:runtime-api": [
+          37,
+          38
+        ],
+        "context_imports:geolocation-api": [
+          2,
+          3
+        ],
+        "context_lines:geolocation-api": [
+          7746,
+          7779
+        ],
+        "context_lines:geolocation-api/contracts": [
+          1778,
+          2065
+        ],
+        "context_lines:production": [
+          244832,
+          245153
+        ],
+        "context_lines:runtime-api": [
+          16452,
+          16740
+        ],
+        "context_lines:runtime-api/contracts": [
+          23763,
+          23796
+        ],
+        "context_tokens:build-release/contracts": [
+          121445,
+          121460
+        ],
+        "context_tokens:geolocation-api": [
+          113789,
+          114199
+        ],
+        "context_tokens:geolocation-api/contracts": [
+          23763,
+          26827
+        ],
+        "context_tokens:production": [
+          3215002,
+          3218501
+        ],
+        "context_tokens:replay-evidence-tools/contracts": [
+          81040,
+          81055
+        ],
+        "context_tokens:runtime-api": [
+          211288,
+          214377
+        ],
+        "context_tokens:runtime-api/contracts": [
+          320941,
+          321351
+        ],
+        "files:api": [
+          97,
+          98
+        ],
+        "lines:api": [
+          42415,
+          42736
+        ],
+        "oversized_bytes:api/multi-illuminator-track-fusion.js": [
+          220086,
+          222505
+        ],
+        "oversized_lines:api/multi-illuminator-track-fusion.js": [
+          3627,
+          3660
+        ]
+      }
     }
   ]
 }

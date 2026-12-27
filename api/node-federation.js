@@ -127,7 +127,8 @@ function hasVerifiedSingleNodeTracks(value) {
   return value?.available === true &&
     (value?.capture_epoch_verified === true || value?.alignment_qualified === true) &&
     (hasOperationalTracks(value) ||
-      Array.isArray(value?.tracks) && value.tracks.some(item => item?.state === 'FUSED_CANDIDATE'));
+      Array.isArray(value?.tracks) && value.tracks.some(item =>
+        item?.state === 'FUSED_CANDIDATE' && item?.clutter_quarantined !== true));
 }
 
 function selectFusedTrackerSnapshot({federated = null, localFused = null, peerFused = null} = {}) {
