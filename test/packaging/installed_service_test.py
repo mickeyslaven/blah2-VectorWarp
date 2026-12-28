@@ -249,6 +249,11 @@ def verify_network_iq(replay_status):
     def apply_config(candidate, description):
         previous = wait_status(lambda item: item['restart']['state'] not in ('running', 'scheduled'),
                                'Previous restart did not settle before ' + description)
+        # Rapid sequential test restarts within StartLimitIntervalSec=30s would
+        # otherwise trip StartLimitBurst=5 on vectorwarp-api.service.
+        subprocess.run(['systemctl', 'reset-failed', 'vectorwarp-api.service',
+                        'vectorwarp-processor.service', 'vectorwarp-heimdall.service'],
+                       check=False, timeout=10)
         _, _, hdrs = request('/api/config')
         code, result, _ = request('/api/config?restart=true', 'PUT', candidate, intent(hdrs['ETag']))
         assert code == 200 and result['restarting'], (description, code, result)

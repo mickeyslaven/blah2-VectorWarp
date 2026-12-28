@@ -222,7 +222,8 @@ def main():
                 and s["receiverHealth"].get("receiving") is True,
                 "live NetworkIQ receiving status",
             )
-            assert streaming["receiverHealth"]["timing"] == "source-relative", streaming
+            # Replay-mode blah2-iq-send sets flags=0 (no RF hardware clock continuity).
+            assert streaming["receiverHealth"]["timing"] == "unverified", streaming
             frames = collector.wait_frames(minimum=1, timeout=20.0)
             assert frames >= 1
 
