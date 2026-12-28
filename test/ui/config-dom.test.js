@@ -914,11 +914,19 @@ function change(input, value, event = 'input') {
 
     // Issue #248: NetworkIQ Save & Restart must confirm once the restarted processor is listening
     // for an external GNU Radio / IQ sender instead of stalling 130s waiting for radar frames.
+    const clearBgTimers = () => {
+      for (const key of ['blah2ConfigSyncTimer', 'blah2DiagnosticsTimer', 'blah2UpstreamStatusTimer']) {
+        if (window[key]) { window.clearInterval(window[key]); window[key] = null; }
+      }
+    };
+    const prevRefreshDiag = window.refreshConfigDiagnostics;
+    window.refreshConfigDiagnostics = async () => {};
     saved = configurationForReceiver('NetworkIQ');
     saved.location = {rx: {name: 'Rx', latitude: 40.4, longitude: -80.0, altitude: 300},
       tx: {name: 'Tx', latitude: 40.5, longitude: -80.1, altitude: 350}};
     restartAvailableOverride = true;
     await window.renderConfiguration();
+    clearBgTimers();
     change(query('process.data.cpi').querySelector('input'), '0.6');
     let netChecks = 0;
     const prevNetFetch = window.fetch;
@@ -1077,6 +1085,7 @@ function change(input, value, event = 'input') {
     // vwiq:// enforces station match and replay mode with dormant NetworkIQ must not early-resolve.
     saved.capture.device.endpoint = 'vwiq://127.0.0.1:5555/station-a';
     await window.renderConfiguration();
+    clearBgTimers();
     let vwiqChecks = 0;
     window.fetch = async (url, options = {}) => {
       if (url !== '/api/system/status') return prevNetFetch(url, options);
@@ -1095,6 +1104,7 @@ function change(input, value, event = 'input') {
     // Replay mode with dormant NetworkIQ device must never early-confirm on waiting status.
     saved.capture.replay = {...saved.capture.replay, state: true, file: '/tmp/test.blah2iq'};
     await window.renderConfiguration();
+    clearBgTimers();
     let replayNetChecks = 0;
     window.fetch = async (url, options = {}) => {
       if (url !== '/api/system/status') return prevNetFetch(url, options);
@@ -1111,6 +1121,7 @@ function change(input, value, event = 'input') {
     await assert.rejects(window.monitorRadarRestart({serverId: 'n-vwiq'}), /replay-required-frames/);
     assert.equal(replayNetChecks, 2, 'Replay mode must ignore dormant NetworkIQ waiting status');
     window.fetch = prevNetFetch;
+    window.refreshConfigDiagnostics = prevRefreshDiag;
     restartAvailableOverride = false;
 
     console.log('Browser DOM tests passed: all-device layout, save validation and disjoint temporal admission.');

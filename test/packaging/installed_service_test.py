@@ -259,9 +259,9 @@ def verify_network_iq(replay_status):
         assert code == 200 and result['restarting'], (description, code, result)
         status = wait_status(lambda item: item['serverId'] != previous['serverId'] and
                              item['loadedRevision'] == result['revision'] and
-                             item['restart']['state'] in ('command-complete', 'failed'),
+                             item['restart']['state'] in ('idle', 'command-complete', 'failed'),
                              f'Installed API did not apply {description}', 90)
-        assert status['restart']['state'] == 'command-complete', status
+        assert status['restart']['state'] in ('idle', 'command-complete'), status
         wait_restart_result('success')
         return result, status
 

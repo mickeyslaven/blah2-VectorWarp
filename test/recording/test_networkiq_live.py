@@ -106,7 +106,8 @@ class TelemetryCollector:
             except OSError:
                 break
             conn.settimeout(0.2)
-            buf = b""
+            buf = ""
+            decoder = json.JSONDecoder()
             with conn:
                 while not self.stop_event.is_set():
                     try:
@@ -114,11 +115,23 @@ class TelemetryCollector:
                         if not chunk:
                             break
                         if name == "timestamp":
-                            buf += chunk
-                            while b"\n" in buf:
-                                _, buf = buf.split(b"\n", 1)
-                                with self.lock:
-                                    self.frames += 1
+                            buf += chunk.decode("utf-8", errors="replace")
+                            pos = 0
+                            while pos < len(buf):
+                                while pos < len(buf) and buf[pos].isspace():
+                                    pos += 1
+                                if pos >= len(buf):
+                                    break
+                                try:
+                                    obj, end = decoder.raw_decode(buf, pos)
+                                except json.JSONDecodeError:
+                                    break
+                                if isinstance(obj, dict) and "timestamp" in obj:
+                                    with self.lock:
+                                        self.frames += 1
+                                pos = end
+                            if pos:
+                                buf = buf[pos:]
                     except socket.timeout:
                         continue
                     except OSError:
