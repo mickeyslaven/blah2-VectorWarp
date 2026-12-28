@@ -7,9 +7,10 @@
 VectorWarp is an open-source passive-radar application for Linux and macOS. It
 supports KrakenSDR (5 channels), Ettus USRP/UHD, HackRF, SDRplay RSPduo, and
 Dragon Labs CR-8 (8 channels) — experimental support. Please contact the
-VectorWarp developers if you encounter any issues. Its browser
-interface provides live range–Doppler maps, radar tracking, bearing estimates,
-recording, replay, receiver setup, and a 3D airspace map.
+VectorWarp developers if you encounter any issues. Experimental PlutoSDR
+support is also available via GNU Radio and [Network IQ](docs/NETWORK_IQ.md).
+Its browser interface provides live range–Doppler maps, radar tracking, bearing
+estimates, recording, replay, receiver setup, and a 3D airspace map.
 
 [Install VectorWarp](https://mickeyslaven.github.io/blah2-VectorWarp/#install) ·
 [Setup](docs/SETUP.md) ·
@@ -44,7 +45,7 @@ recording, replay, receiver setup, and a 3D airspace map.
 
 ### Arrays and receivers
 
-- [Network IQ](docs/NETWORK_IQ.md) accepts paired GNU Radio streams or a separate USRP acquisition sender in full builds. Raw input uses an automatic startup check.
+- [Network IQ](docs/NETWORK_IQ.md) accepts paired GNU Radio streams (including experimental PlutoSDR support via GNU Radio) or a separate USRP acquisition sender in full builds. Raw input uses an automatic startup check.
 - Coherent multi-channel array support: five-channel KrakenSDR Suite V2 (2–5 channels) and Dragon Labs CR-8 (8 channels) — experimental support. Please contact the VectorWarp developers if you encounter any issues.
 - Visual array designer for circular, linear, cross, dedicated-reference, and
   custom layouts.

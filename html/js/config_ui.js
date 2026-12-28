@@ -2907,6 +2907,27 @@ async function readRadarState() {
   return response.json();
 }
 
+const NETWORK_IQ_IDLE_REASONS = new Set([
+  '',
+  'Waiting for a single sender',
+  'Sender disconnected',
+  'No IQ for two seconds',
+  'Checking incoming IQ rate'
+]);
+
+function networkIqEndpointSpec(endpoint) {
+  if (typeof endpoint !== 'string') return {format: null, station: ''};
+  const match = /^(?:(gnuradio|pairs):\/\/127\.0\.0\.1:\d+|(vwiq):\/\/127\.0\.0\.1:\d+\/([a-z0-9_-]{1,31}))$/.exec(endpoint);
+  return match ? {format: match[1] || match[2], station: match[3] || ''} : {format: null, station: ''};
+}
+
+function networkIqHasInputIssue(health) {
+  if (!health) return false;
+  if (health.rateMismatch === true) return true;
+  const reason = typeof health.reason === 'string' ? health.reason.trim() : '';
+  return Boolean(reason && !NETWORK_IQ_IDLE_REASONS.has(reason));
+}
+
 async function monitorRadarRestart(previousState) {
   const started = Date.now();
   // The installed restart oneshot may run for 90 seconds; keep polling long
@@ -2914,6 +2935,7 @@ async function monitorRadarRestart(previousState) {
   const timeout = 130000;
   let upstreamCheckedAt = 0;
   let sawRestarting = false;
+  let networkIqWarmupSince = 0;
   while (Date.now() - started < timeout) {
     let state;
     try {
@@ -2949,6 +2971,56 @@ async function monitorRadarRestart(previousState) {
         'Radar restarted; new frames received.', 'complete');
       return;
     }
+    const networkIqLive = activeConfig?.capture?.replay?.state !== true &&
+      activeConfig?.capture?.device?.type === 'NetworkIQ';
+    const networkIqHealth = state?.processorFresh === true &&
+      state?.processor?.input === 'live' &&
+      state?.processor?.receiver === 'NetworkIQ' &&
+      state?.processor?.state === 'live' &&
+      state?.processor?.receiverHealth?.receiver === 'NetworkIQ'
+      ? state.processor.receiverHealth : null;
+    const expectedNetwork = networkIqEndpointSpec(activeConfig?.capture?.device?.endpoint);
+    const networkIqMatchesConfig = Boolean(networkIqHealth && expectedNetwork.format) &&
+      state.processor.sampleRate === activeConfig.capture.fs &&
+      state.processor.frequency === activeConfig.capture.fc &&
+      networkIqHealth.format === expectedNetwork.format &&
+      (expectedNetwork.format !== 'vwiq' || networkIqHealth.station === expectedNetwork.station);
+    const restartStartedAt = Number.isFinite(state?.restart?.startedAt) && state.restart.startedAt > 0
+      ? state.restart.startedAt : 0;
+    const freshNetworkIqStatus = networkIqMatchesConfig && (
+      apiRestarted ||
+      (state?.restart?.state === 'command-complete' &&
+        state.loadedRevision === configRevision &&
+        restartStartedAt > 0 &&
+        Number.isFinite(state.processor.receivedAt) &&
+        state.processor.receivedAt > restartStartedAt &&
+        state.processor.receivedAt !== previousState?.processor?.receivedAt)
+    );
+    if (networkIqLive && freshNetworkIqStatus && !restartActive) {
+      if (!networkIqHealth.receiving) {
+        const inputWarning = networkIqHasInputIssue(networkIqHealth);
+        const warmingHealthy = networkIqHealth.warmingUp === true && !inputWarning;
+        if (warmingHealthy) {
+          if (!networkIqWarmupSince) networkIqWarmupSince = Date.now();
+        } else {
+          networkIqWarmupSince = 0;
+        }
+        if (!warmingHealthy || Date.now() - networkIqWarmupSince >= 5000) {
+          const reason = networkIqHealth.reason || 'Waiting for a single sender';
+          setRestartProgress(100, inputWarning ?
+            `Radar restarted; Network IQ input warning: ${reason}.` :
+            `Radar restarted; Network IQ is listening (${reason}).`, 'complete');
+          return {waitingForSender: true, inputWarning, reason};
+        }
+        setRestartProgress(80, networkIqHealth.reason || 'Checking incoming IQ rate…');
+        await wait(600);
+        continue;
+      }
+      networkIqWarmupSince = 0;
+      setRestartProgress(85, 'Receiving IQ; waiting for first radar frame…');
+      await wait(600);
+      continue;
+    }
     if (apiRestarted && !isRadarStreaming(state.radar) &&
         processingTopology.processingCapabilities(activeConfig).liveMchq &&
         Date.now() - started > 2000 && Date.now() - upstreamCheckedAt > 2000) {
@@ -2980,7 +3052,7 @@ function upstreamRestartError(status) {
   return `${metadata(mismatch.field.split('.'))[0]} mismatch: receiver reports ${format(mismatch.actual)}; settings use ${format(mismatch.expected)}. Match them in Receiver settings and retry restart.`;
 }
 
-function receiverSaveMessage(result, restarted) {
+function receiverSaveMessage(result, restarted, restartOutcome = null) {
   const sync = result?.receiverSync;
   if (sync?.automaticGain?.status === 'verified') {
     const channelGains = sync.automaticGain.selectedChannelGainsDb;
@@ -2998,6 +3070,10 @@ function receiverSaveMessage(result, restarted) {
       ' Run vectorwarp restart to apply the remaining settings.';
     return `${confirmed}${lifecycle}`;
   }
+  if (restarted && restartOutcome?.inputWarning)
+    return `Settings saved. Radar restarted, but Network IQ input needs attention: ${restartOutcome.reason || 'Check incoming IQ rate and framing'}. Check your GNU Radio or IQ sender settings.`;
+  if (restarted && restartOutcome?.waitingForSender)
+    return `Settings saved. Radar restarted; Network IQ is listening (${restartOutcome.reason || 'Waiting for a single sender'}). Start your GNU Radio flowgraph or IQ sender to begin frames.`;
   if (restarted && sync?.acceptance?.mode === 'replay')
     return 'Settings saved. Replay restarted; new frames received.';
   if (restarted)
@@ -3020,6 +3096,8 @@ function receiverSaveDetails(result) {
   }
   if (sync?.receiverType === 'Usrp')
     return 'UHD checks frequency, sample rate, gain, antennas and channel mapping before streaming. This response does not contain tuner readings or an RF test.';
+  if (sync?.receiverType === 'NetworkIQ')
+    return 'Match sample rate, frequency, and two-channel framing in your external GNU Radio or IQ sender. Raw streams cannot independently verify RF settings or timing.';
   return 'Receiver settings are sent at startup. Receiving frames is not an independent check of tuner settings or RF performance.';
 }
 
@@ -4024,8 +4102,9 @@ async function saveConfiguration(mode) {
         url.searchParams.set('apiPort', activeConfig.network.ports.api);
         window.history.replaceState(null, '', url);
       }
-      await monitorRadarRestart(previousState);
-      showMessage(receiverSaveMessage(result, true), 'success', receiverSaveDetails(result));
+      const restartOutcome = await monitorRadarRestart(previousState);
+      showMessage(receiverSaveMessage(result, true, restartOutcome),
+        restartOutcome?.inputWarning ? 'warning' : 'success', receiverSaveDetails(result));
     } else {
       setRestartProgress(100, 'Saved; manual restart required.', 'complete');
       showMessage(receiverSaveMessage(result, false), 'warning', receiverSaveDetails(result));

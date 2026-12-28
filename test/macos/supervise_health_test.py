@@ -123,7 +123,7 @@ class FakeResponse:
 
 
 class SuperviseHealthTests(unittest.TestCase):
-    def run_supervise(self, probe_fn, max_time=240.0, kraken=False, replay_in_config=False):
+    def run_supervise(self, probe_fn, max_time=240.0, kraken=False, replay_in_config=False, config_data=None):
         clock = [0.0]
         stopping = FakeStopping(clock, max_time)
         stops = []
@@ -138,7 +138,8 @@ class SuperviseHealthTests(unittest.TestCase):
             lc.refuse_foreign_instances = lambda: None
             lc.prepare = lambda: None
             lc.setup_required = lambda *_a: False
-            lc.config_data = lambda: {"capture": {"replay": {"state": replay_in_config}}}
+            lc.config_data = lambda: (config_data if config_data is not None else
+                                      {"capture": {"replay": {"state": replay_in_config}}})
             lc.kraken_settings = lambda: ({"host": "127.0.0.1"} if kraken else None)
             lc.endpoint = lambda: "http://127.0.0.1:3000"
             lc.live = lambda _name: True
@@ -368,6 +369,76 @@ class SuperviseHealthTests(unittest.TestCase):
             encoded = json.dumps(payload).encode("utf-8")
             with mock.patch.object(MOD.subprocess, "check_output", return_value=encoded):
                 self.assertEqual(lc.receiver_types(), expected)
+
+    def test_network_iq_waiting_for_sender_stays_up_while_stalled_receiving_restarts(self):
+        net_config = {
+            "capture": {
+                "fc": 551000000,
+                "fs": 2000000,
+                "replay": {"state": False},
+                "device": {"type": "NetworkIQ", "endpoint": "gnuradio://127.0.0.1:5555"},
+            }
+        }
+
+        def make_net_status(receiving=False, processor_fresh=True, processor_state="live",
+                            sample_rate=2000000, frequency=551000000, fmt="gnuradio",
+                            station="", loaded_rev=None):
+            payload = make_system_status(
+                radar="no-data", last_frame_at=None,
+                processor_input="live", processor_state=processor_state,
+                processor_fresh=processor_fresh,
+            )
+            if loaded_rev is not None:
+                payload["loadedRevision"] = loaded_rev
+            if payload["processor"] is not None:
+                payload["processor"]["receiver"] = "NetworkIQ"
+                payload["processor"]["sampleRate"] = sample_rate
+                payload["processor"]["frequency"] = frequency
+                payload["processor"]["receiverHealth"] = {
+                    "receiver": "NetworkIQ",
+                    "format": fmt,
+                    "station": station,
+                    "receiving": receiving,
+                    "reason": "" if receiving else "Waiting for a single sender",
+                }
+            return payload
+
+        stops, _starts, stderr = self.run_supervise(
+            lambda _t: make_net_status(receiving=False),
+            max_time=240.0, config_data=net_config,
+        )
+        self.assertEqual(stops, [], f"Waiting NetworkIQ must not be restarted: {stops} / {stderr}")
+
+        vwiq_config = {
+            "capture": {
+                "fc": 551000000,
+                "fs": 2000000,
+                "replay": {"state": False},
+                "device": {"type": "NetworkIQ", "endpoint": "vwiq://127.0.0.1:5555/lab"},
+            }
+        }
+        stops, _starts, stderr = self.run_supervise(
+            lambda _t: make_net_status(receiving=False, fmt="vwiq", station="lab"),
+            max_time=240.0, config_data=vwiq_config,
+        )
+        self.assertEqual(stops, [], f"Waiting vwiq NetworkIQ with matching station must stay up: {stops} / {stderr}")
+
+        for label, status_fn, cfg_override in (
+            ("receiving-stale", lambda _t: make_net_status(receiving=True), net_config),
+            ("stale-telemetry", lambda _t: make_net_status(receiving=False, processor_fresh=False), net_config),
+            ("processor-error", lambda _t: make_net_status(receiving=False, processor_state="error"), net_config),
+            ("rate-mismatch", lambda _t: make_net_status(receiving=False, sample_rate=2400000), net_config),
+            ("freq-mismatch", lambda _t: make_net_status(receiving=False, frequency=527000000), net_config),
+            ("format-mismatch", lambda _t: make_net_status(receiving=False, fmt="pairs"), net_config),
+            ("revision-mismatch", lambda _t: make_net_status(receiving=False, loaded_rev="b" * 64), net_config),
+            ("station-mismatch", lambda _t: make_net_status(receiving=False, fmt="vwiq", station="wrong"), vwiq_config),
+        ):
+            with self.subTest(case=label):
+                stops, _starts, stderr = self.run_supervise(
+                    status_fn, max_time=240.0, config_data=cfg_override,
+                )
+                self.assertIn("processor", stops, f"{label} must trigger processor restart: {stderr}")
+                self.assertIn("processor-frames-stale; restarting processor", stderr)
 
 
 if __name__ == "__main__":

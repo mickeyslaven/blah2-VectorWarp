@@ -230,8 +230,142 @@ def verify_replay():
                             'Restored replay did not produce new frames', 45)
     assert recovered['processor']['file'] == str(REPLAY)
     checks.append('corrected replay file recovers through a second installed restart with new frames')
+
+    # Real systemd NetworkIQ lifecycle: waiting for GNU Radio sender, vectorwarp status
+    # Heimdall condition-skip UX, watchdog waiting-for-sender exemption, and packaged
+    # blah2-iq-send vwiq:// live ingest + disconnect, then restore running replay for reinstall tests.
+    verify_network_iq(recovered)
     print(json.dumps({'passed': checks, 'hardwareTested': False, 'sdkInstalled': False,
-                      'input': 'synthetic BLAH2IQ replay', 'recoveredRevision': recovered['loadedRevision']}, indent=2))
+                      'input': 'synthetic BLAH2IQ replay + loopback NetworkIQ vwiq', 'recoveredRevision': recovered['loadedRevision']}, indent=2))
+
+
+def verify_network_iq(replay_status):
+    code, saved_replay, headers = request('/api/config')
+    assert code == 200 and saved_replay['capture']['replay']['state'] is True
+    _, capabilities, _ = request('/api/config/capabilities')
+    profiles = {item['type']: item for item in capabilities['deviceProfiles']}
+    net_profile = profiles['NetworkIQ']
+
+    def apply_config(candidate, description):
+        previous = wait_status(lambda item: item['restart']['state'] not in ('running', 'scheduled'),
+                               'Previous restart did not settle before ' + description)
+        # Rapid sequential test restarts within StartLimitIntervalSec=30s would
+        # otherwise trip StartLimitBurst=5 on vectorwarp-api.service.
+        subprocess.run(['systemctl', 'reset-failed', 'vectorwarp-api.service',
+                        'vectorwarp-processor.service', 'vectorwarp-heimdall.service'],
+                       check=False, timeout=10)
+        _, _, hdrs = request('/api/config')
+        code, result, _ = request('/api/config?restart=true', 'PUT', candidate, intent(hdrs['ETag']))
+        assert code == 200 and result['restarting'], (description, code, result)
+        status = wait_status(lambda item: item['serverId'] != previous['serverId'] and
+                             item['loadedRevision'] == result['revision'] and
+                             item['restart']['state'] in ('idle', 'command-complete', 'failed'),
+                             f'Installed API did not apply {description}', 90)
+        assert status['restart']['state'] in ('idle', 'command-complete'), status
+        wait_restart_result('success')
+        return result, status
+
+    net_cfg = copy.deepcopy(saved_replay)
+    net_cfg['capture']['replay']['state'] = False
+    net_cfg['capture']['device'] = copy.deepcopy(net_profile['device'])
+    net_cfg['capture']['device']['endpoint'] = 'gnuradio://127.0.0.1:5555'
+    apply_config(net_cfg, 'live NetworkIQ gnuradio:// waiting')
+    waiting = wait_status(lambda item: item['processorFresh'] and
+                          item['processor']['input'] == 'live' and
+                          item['processor']['receiver'] == 'NetworkIQ' and
+                          item['processor']['state'] == 'live' and
+                          item['processor'].get('receiverHealth', {}).get('receiving') is False and
+                          item['processor']['receiverHealth'].get('format') == 'gnuradio',
+                          'Installed NetworkIQ processor did not enter waiting-for-sender state', 45)
+    assert waiting['lastFrameAt'] is None and waiting['radar'] == 'no-data', waiting
+    pid_before = int(run('systemctl', 'show', '-p', 'MainPID', '--value', 'vectorwarp-processor.service'))
+    assert pid_before > 0
+    assert run('systemctl', 'show', '-p', 'ActiveState', '--value', 'vectorwarp-heimdall.service') == 'inactive'
+    assert run('systemctl', 'show', '-p', 'Result', '--value', 'vectorwarp-heimdall.service') == 'exec-condition'
+    status_proc = subprocess.run(['/usr/bin/vectorwarp', 'status'], text=True,
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+    assert 'used only for local KrakenSDR; skipped by start condition' in status_proc.stdout, status_proc.stdout
+    assert 'share/heimdall/service.py' not in status_proc.stdout, status_proc.stdout
+    checks.append('installed NetworkIQ starts waiting cleanly and vectorwarp status suppresses condition-skipped Heimdall noise')
+
+    watchdog_state = Path('/var/lib/vectorwarp-api/health-watchdog.json')
+    run('systemctl', 'start', 'vectorwarp-health-watchdog.service')
+    wd1 = json.loads(watchdog_state.read_text())
+    assert wd1.get('status') == 'waiting-for-sender', wd1
+    assert wd1.get('lastProbeReason') == 'network-iq-waiting-for-sender', wd1
+    # Backdate watchdog state atomically past startupGraceMs + staleAfterMs and run again: PID must survive.
+    wd1['processorSeenAt'] = int(time.time() * 1000) - 240000
+    wd1['lastProbeAt'] = int(time.time() * 1000) - 60000
+    wd_tmp = watchdog_state.with_name(f'.health-watchdog.{os.getpid()}.tmp')
+    wd_tmp.write_text(json.dumps(wd1))
+    os.replace(wd_tmp, watchdog_state)
+    run('systemctl', 'start', 'vectorwarp-health-watchdog.service')
+    pid_after = int(run('systemctl', 'show', '-p', 'MainPID', '--value', 'vectorwarp-processor.service'))
+    assert pid_after == pid_before, (pid_before, pid_after)
+    wd2 = json.loads(watchdog_state.read_text())
+    assert wd2.get('status') == 'waiting-for-sender', wd2
+    checks.append('installed health watchdog preserves waiting NetworkIQ processor past grace window')
+
+    vwiq_cfg = copy.deepcopy(net_cfg)
+    vwiq_cfg['capture']['device']['endpoint'] = 'vwiq://127.0.0.1:5555/pkgtest'
+    apply_config(vwiq_cfg, 'live NetworkIQ vwiq:// streaming')
+    wait_status(lambda item: item['processorFresh'] and
+                item['processor']['receiver'] == 'NetworkIQ' and
+                item['processor']['state'] == 'live' and
+                item['processor'].get('receiverHealth', {}).get('format') == 'vwiq',
+                'Installed NetworkIQ processor did not bind vwiq:// endpoint', 45)
+    sys.path.insert(0, '/tmp')
+    from processor_replay_test import write_blah2iq
+    with tempfile.TemporaryDirectory(prefix='vectorwarp-vwiq-sender-') as tmp:
+        cpi_sec = float(vwiq_cfg.get('process', {}).get('data', {}).get('cpi', 0.5))
+        vwiq_frames = max(150, int(round(max(3.0, 4.0 * cpi_sec) / 0.02)))
+        vwiq_replay = Path(tmp) / 'vwiq-stream.blah2iq'
+        write_blah2iq(vwiq_replay, 2, int(vwiq_cfg['capture']['fs']), int(vwiq_cfg['capture']['fc']),
+                      frames=vwiq_frames)
+        sender_cfg = Path(tmp) / 'sender.yml'
+        sender_cfg.write_text(json.dumps({
+            'capture': {
+                'fs': int(vwiq_cfg['capture']['fs']),
+                'fc': int(vwiq_cfg['capture']['fc']),
+                'device': {'type': 'Usrp'},
+                'replay': {'state': True, 'file': str(vwiq_replay), 'loop': True},
+            }
+        }))
+        sender = subprocess.Popen(
+            ['/opt/vectorwarp/current/bin/blah2-iq-send', str(sender_cfg), 'vwiq://127.0.0.1:5555/pkgtest'],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        try:
+            live = wait_status(lambda item: item['processorFresh'] and
+                               item['processor']['receiver'] == 'NetworkIQ' and
+                               item['processor'].get('receiverHealth', {}).get('receiving') is True and
+                               item['radar'] in ('receiving', 'degraded') and
+                               item['lastFrameAt'] is not None,
+                               'Packaged blah2-iq-send did not stream frames into installed NetworkIQ processor', 45)
+            assert live['processor']['receiverHealth']['station'] == 'pkgtest', live
+        finally:
+            sender.terminate()
+            try:
+                sender.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                sender.kill()
+                sender.wait(timeout=5)
+    wait_status(lambda item: item['processorFresh'] and
+                item['processor']['receiver'] == 'NetworkIQ' and
+                item['processor']['state'] == 'live' and
+                item['processor'].get('receiverHealth', {}).get('receiving') is False,
+                'Installed NetworkIQ processor did not return to waiting after sender stop', 20)
+    checks.append('packaged blah2-iq-send streams live vwiq:// IQ into installed systemd NetworkIQ processor and recovers cleanly on disconnect')
+
+    # Restore running synthetic replay so downstream --running-replay upgrade test keeps its precondition.
+    apply_config(saved_replay, 'restore synthetic replay after NetworkIQ verification')
+    restored = wait_status(lambda item: item['processorFresh'] and
+                           item['processor']['input'] == 'replay' and
+                           item['processor']['state'] == 'playing' and
+                           item['radar'] == 'receiving' and
+                           item['lastFrameAt'] is not None,
+                           'Restored synthetic replay after NetworkIQ did not resume frames', 45)
+    assert restored['processor']['file'] == str(REPLAY)
+    checks.append('synthetic replay restored cleanly after live NetworkIQ verification')
 
 
 def main():
@@ -339,7 +473,7 @@ def main():
     # The package must retain every receiver as a valid pending/replay choice,
     # even though no SDK or hardware is installed. Pending is disk-only: it must
     # not start the processor or claim any receiver was configured.
-    for receiver in ('Kraken', 'RspDuo', 'Usrp', 'HackRF'):
+    for receiver in ('Kraken', 'RspDuo', 'Usrp', 'HackRF', 'NetworkIQ'):
         code, current, headers = request('/api/config')
         assert code == 200
         profile = profiles[receiver]
@@ -368,7 +502,7 @@ def main():
     code, result, _ = request('/api/config?mode=pending&restart=false', 'PUT', config,
                               intent(headers['ETag'], pending=True))
     assert code == 200 and result['config']['capture']['device']['type'] == 'RspDuo'
-    checks.append('all four receiver profiles persist as pending/replay without opening hardware')
+    checks.append('all five receiver profiles persist as pending/replay without opening hardware')
 
     # Reuse the same deterministic BLAH2IQ writer as the direct replay suite.
     # This is synthetic input, not a claim about live RF or vendor SDK behavior.

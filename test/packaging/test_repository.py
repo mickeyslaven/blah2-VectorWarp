@@ -338,6 +338,7 @@ class HomepageTests(unittest.TestCase):
                          'scope="col"', 'scope="row"', 'overflow-x:auto',
                          'tabindex="0"', 'href="#install"',
                          'blah2-VectorWarp/blob/main/docs/INSTALL.md#build-from-source',
+                         'experimental PlutoSDR support via GNU Radio',
                          'https://github.com/30hours/blah2'):
             self.assertIn(required, page)
 
@@ -350,6 +351,8 @@ class HomepageTests(unittest.TestCase):
                       'five-channel KrakenSDR Suite V2 (2–5 channels)',
                       'Dragon Labs CR-8 (8 channels) — experimental support. '
                       'Please contact the VectorWarp developers if you encounter any issues.',
+                      'Experimental PlutoSDR support is also available via GNU Radio and [Network IQ](docs/NETWORK_IQ.md).',
+                      'experimental PlutoSDR support via GNU Radio',
                       'Fused local and online ADS-B and MLAT feeds',
                       'Portable recording bundles', 'Hardware-independent replay',
                       'docs/media/vectorwarp-bistatic-range-doppler.gif',
@@ -385,6 +388,7 @@ class HomepageTests(unittest.TestCase):
                         'vectorwarp start', 'vectorwarp stop', 'vectorwarp status'):
             self.assertIn(command, guide)
             self.assertIn(command, page)
+        self.assertIn('experimental PlutoSDR support via GNU Radio', page)
 
     def test_install_docs_use_canonical_page_and_published_pi_receipt(self):
         for document in ('README.md', 'docs/INSTALL.md'):

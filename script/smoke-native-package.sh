@@ -124,6 +124,9 @@ fi
     }
   });
 ' || die 'installed universal receiver adapters did not load correctly'
+test -x /opt/vectorwarp/current/bin/blah2-iq-send || die 'installed blah2-iq-send executable missing'
+sender_probe=$(/opt/vectorwarp/current/bin/blah2-iq-send 2>&1 || true)
+[[ $sender_probe == *Usage:* ]] || die "installed blah2-iq-send failed runtime smoke check: $sender_probe"
 
 # Reconcile the processor's build-bound stage inventory with the GPU modules
 # that every published Linux artifact is required to contain. Device discovery

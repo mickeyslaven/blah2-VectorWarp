@@ -510,6 +510,17 @@ test('all-SDR wizard transitions detect conflicts and Adapt produces backend-val
     delete cfg.process.reference_synthesis;
     delete cfg.process.surveillance_fusion;
   }, 'Kraken');
+
+  await runTransition('Kraken', cfg => {
+    cfg.process.reference_synthesis = {...cfg.process.reference_synthesis, mode: 'array_eigenbeam', channels: [0, 1, 2, 3, 4]};
+    cfg.process.surveillance_fusion = {...cfg.process.surveillance_fusion, mode: 'coherent_beam_bank', beams: 16, effective_beam_trials: 16};
+    cfg.process.bearing = {...cfg.process.bearing, enable: true, method: 'covariance_mvdr', reference_anchor: 'fixed_site_projected'};
+  }, 'NetworkIQ');
+
+  await runTransition('NetworkIQ', cfg => {
+    delete cfg.process.reference_synthesis;
+    delete cfg.process.surveillance_fusion;
+  }, 'Kraken');
 });
 
 test('Step 5 unchecking detection automatically unchecks tracker and Step 0 disables Next on placeholder', async () => {

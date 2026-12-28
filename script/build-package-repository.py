@@ -162,9 +162,12 @@ A signed PKG, when available, is an <a href="#package-downloads">optional manual
 On a fresh install, radar processing stays stopped until you configure it and
 choose Save &amp; Restart.</p>
 <p>Each package includes Network IQ, Kraken, USRP and dual HackRF adapters, plus the source
-kit to build RSPduo support from Settings after installing SDRplay's API. Receiver
-hardware and external software are separate; RSPduo needs the locally installed
-SDRplay API. Follow <a href="https://github.com/mickeyslaven/blah2-VectorWarp/blob/main/docs/SETUP.md">receiver setup</a>
+kit to build RSPduo support from Settings after installing SDRplay's API.
+<a href="https://github.com/mickeyslaven/blah2-VectorWarp/blob/main/docs/NETWORK_IQ.md">Network IQ</a>
+accepts paired GNU Radio streams (including experimental PlutoSDR support via GNU Radio) or a
+separate USRP acquisition sender. Receiver hardware and external software are separate; RSPduo
+needs the locally installed SDRplay API. Follow
+<a href="https://github.com/mickeyslaven/blah2-VectorWarp/blob/main/docs/SETUP.md">receiver setup</a>
 after installing.</p>
 <h3>3. Start, stop and check services</h3>
 <p>{control_guidance}</p>
@@ -395,6 +398,7 @@ configurations, a separate before/after comparison and remaining processing cost
 <div><h3>GPU-resident pipeline</h3><p>Clutter, ambiguity, fusion, detection and bounded tracking with CPU fallback.</p></div>
 <div><h3>Weak-echo integration</h3><p>Optional two-CPI integration and conservative spatial trial controls.</p></div>
 <div><h3>Receiver checks</h3><p>Validated settings, receiver readback, health reporting and recoverable saves.</p></div>
+<div><h3>Network IQ &amp; GNU Radio</h3><p>Paired GNU Radio streams (including experimental PlutoSDR support via GNU Radio) or a remote USRP sender via <a href="https://github.com/mickeyslaven/blah2-VectorWarp/blob/main/docs/NETWORK_IQ.md">Network IQ</a>.</p></div>
 <div><h3>Built-in ADS-B</h3><p>Use a local decoder or a remote tar1090 feed.</p></div>
 <div><h3>Record and replay</h3><p>Capture IQ and return to the same recording for another look.</p></div>
 </div>

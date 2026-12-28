@@ -61,7 +61,17 @@ async function main() {
     await assert.rejects(checkReceiverStart(filename, options), /pending or unresolved/);
     journal.write({state: 'not-required', reconciliationRequired: false, configRevision: 'a'});
     assert.strictEqual((await checkReceiverStart(filename, options)).state, 'sdk-startup-required');
-    document.config.capture.device.type = 'Kraken';
+    // NetworkIQ uses the same journal interlock without invoking Kraken local owner verification.
+    document.config.capture.device = {type: 'NetworkIQ', endpoint: 'gnuradio://127.0.0.1:5555'};
+    journal.write({state: 'saved-pending', reconciliationRequired: false, configRevision: 'a'});
+    await assert.rejects(checkReceiverStart(filename, options), /pending or unresolved/);
+    journal.write({state: 'not-required', reconciliationRequired: false, configRevision: 'stale-rev'});
+    await assert.rejects(checkReceiverStart(filename, options), /pending or unresolved/);
+    journal.write({state: 'not-required', reconciliationRequired: false, configRevision: 'a'});
+    assert.strictEqual((await checkReceiverStart(filename, {
+      ...options, verifyBundledOwner: () => { throw new Error('NetworkIQ must never verify Kraken owner'); }
+    })).state, 'sdk-startup-required');
+    document.config.capture.device = {type: 'Kraken'};
     await assert.rejects(checkReceiverStart(filename, {...options, client: {async verify() {
       journal.write({state: 'in-progress', reconciliationRequired: true}); return {};
     }}}), /changed during startup/);

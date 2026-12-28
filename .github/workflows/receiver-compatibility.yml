@@ -296,3 +296,61 @@ jobs:
               echo "Review issue already exists for $marker"
             fi
           done
+
+  gnuradio-flowgraph-smoke:
+    name: GNU Radio Network IQ flowgraph smoke (scheduled/manual)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - name: Install GNU Radio and ZeroMQ Python bindings
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends gnuradio python3-zmq
+      - name: Verify examples/gnuradio-iq.py emits valid paired Network IQ blocks
+        run: |
+          python3 -m py_compile examples/gnuradio-iq.py
+          python3 - <<'PY'
+          import socket, subprocess, sys, zmq
+
+          with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+              s.bind(('127.0.0.1', 0))
+              port = s.getsockname()[1]
+
+          ctx = zmq.Context()
+          pull = ctx.socket(zmq.PULL)
+          pull.setsockopt(zmq.LINGER, 0)
+          pull.setsockopt(zmq.RCVTIMEO, 20000)
+          pull.bind(f'tcp://127.0.0.1:{port}')
+
+          proc = subprocess.Popen(
+              [sys.executable, 'examples/gnuradio-iq.py',
+               '--rate', '1000000', '--port', str(port), '--seconds', '3'],
+              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+          )
+          received_blocks = 0
+          try:
+              while received_blocks < 4:
+                  msg = pull.recv()
+                  assert not pull.getsockopt(zmq.RCVMORE), 'GNU Radio ZMQ PUSH must disable multipart/tags'
+                  assert len(msg) > 0 and len(msg) % (4096 * 16) == 0, f'Unexpected gnuradio:// vector length {len(msg)}'
+                  received_blocks += len(msg) // (4096 * 16)
+              out, _ = proc.communicate(timeout=20)
+              assert proc.returncode == 0, f'gnuradio-iq.py exited {proc.returncode}: {out}'
+          finally:
+              if proc.poll() is None:
+                  proc.terminate()
+                  try:
+                      proc.wait(timeout=5)
+                  except subprocess.TimeoutExpired:
+                      proc.kill()
+                      proc.wait(timeout=5)
+              pull.close()
+              ctx.term()
+          print(f'GNU Radio ZMQ PUSH smoke passed: {received_blocks} paired 4096-sample blocks verified')
+          PY

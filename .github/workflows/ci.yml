@@ -204,6 +204,7 @@ jobs:
           run_check env VECTORWARP_LAUNCHER_TEST_API="$PWD/api" VECTORWARP_LAUNCHER_TEST_NODE="$(command -v node)" python3 test/packaging/test_launcher.py -v
           run_check npm test --prefix services/report-relay
           run_check node test/ui/deployment.test.js
+          run_check python3 -m py_compile examples/gnuradio-iq.py
           finish_checks
           # Each npm suite parallelizes internally via run-node-suite.cjs; run suites sequentially to avoid CPU oversubscription.
           run_suite npm test --prefix api
@@ -812,6 +813,7 @@ jobs:
           python3 test/recording/processor_replay_test.py --binary build/ci/bin/blah2 | tee build/ci/processor-replay.json
           build/ci/bin/blah2 --processing-capabilities > build/ci/processing-capabilities.json
           build/ci/bin/blah2 --receiver-status > build/ci/receiver-capabilities.json
+          python3 test/recording/test_networkiq_live.py --binary build/ci/bin/blah2 --sender build/ci/bin/blah2-iq-send
       - name: Preserve native CI evidence
         if: always() && steps.reuse.outputs.reused != 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

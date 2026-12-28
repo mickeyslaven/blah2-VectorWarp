@@ -912,6 +912,218 @@ function change(input, value, event = 'input') {
     assert.equal(resolvedReportCtx.status.serverId, 'fresh-usrp');
     freshDom.window.close();
 
+    // Issue #248: NetworkIQ Save & Restart must confirm once the restarted processor is listening
+    // for an external GNU Radio / IQ sender instead of stalling 130s waiting for radar frames.
+    const clearBgTimers = () => {
+      for (const key of ['blah2ConfigSyncTimer', 'blah2DiagnosticsTimer', 'blah2UpstreamStatusTimer']) {
+        if (window[key]) { window.clearInterval(window[key]); window[key] = null; }
+      }
+    };
+    const prevRefreshDiag = window.refreshConfigDiagnostics;
+    window.refreshConfigDiagnostics = async () => {};
+    saved = configurationForReceiver('NetworkIQ');
+    saved.location = {rx: {name: 'Rx', latitude: 40.4, longitude: -80.0, altitude: 300},
+      tx: {name: 'Tx', latitude: 40.5, longitude: -80.1, altitude: 350}};
+    restartAvailableOverride = true;
+    await window.renderConfiguration();
+    clearBgTimers();
+    change(query('process.data.cpi').querySelector('input'), '0.6');
+    let netChecks = 0;
+    const prevNetFetch = window.fetch;
+    window.fetch = async (url, options = {}) => {
+      if (url === '/api/system/status') {
+        netChecks++;
+        if (netChecks === 1) {
+          return {ok: true, status: 200, headers: {get: () => null}, json: async () => ({
+            serverId: 'net-before', loadedRevision: revision, radar: 'no-data',
+            processorFresh: false, processor: null, lastFrameAt: null, timestampConnections: 0
+          })};
+        }
+        return {ok: true, status: 200, headers: {get: () => null}, json: async () => ({
+          serverId: 'net-after', loadedRevision: revision, radar: 'no-data',
+          processorFresh: true, lastFrameAt: null, timestampConnections: 0,
+          restart: {state: 'idle'},
+          processor: {
+            input: 'live', receiver: 'NetworkIQ', state: 'live',
+            sampleRate: saved.capture.fs, frequency: saved.capture.fc, receivedAt: Date.now(),
+            receiverHealth: {
+              receiver: 'NetworkIQ', format: 'gnuradio', timing: 'unverified',
+              receiving: false, warmingUp: false, rateMismatch: false,
+              reason: 'Waiting for a single sender'
+            }
+          }
+        })};
+      }
+      return prevNetFetch(url, options);
+    };
+    assert.equal(await window.saveConfiguration(), true, 'NetworkIQ save & restart succeeds while waiting for sender');
+    assert.equal(netChecks, 2, 'NetworkIQ confirms listening immediately instead of timing out after 130s');
+    assert.match(window.document.getElementById('config-restart-label').textContent,
+      /Network IQ is listening \(Waiting for a single sender\)/);
+    assert.match(window.document.getElementById('config-message').textContent,
+      /Network IQ is listening \(Waiting for a single sender\)\. Start your GNU Radio flowgraph or IQ sender/);
+    assert.equal(window.document.getElementById('config-message').className.includes('success'), true);
+    // Rate-mismatch or framing/conflict error resolves immediately with warning (never masked as green success).
+    for (const [label, health] of [
+      ['rate-mismatch', {receiver: 'NetworkIQ', format: 'gnuradio', timing: 'unverified',
+        receiving: false, warmingUp: true, rateMismatch: true,
+        reason: 'Incoming IQ rate unstable or different from configured rate'}],
+      ['framing-error', {receiver: 'NetworkIQ', format: 'gnuradio', timing: 'unverified',
+        receiving: false, warmingUp: false, rateMismatch: false,
+        reason: 'Check GNU Radio vector length and disable tags'}]
+    ]) {
+      let warnChecks = 0;
+      change(query('process.data.cpi').querySelector('input'), label === 'rate-mismatch' ? '0.5' : '0.6');
+      window.fetch = async (url, options = {}) => {
+        if (url !== '/api/system/status') return prevNetFetch(url, options);
+        warnChecks++;
+        return {ok: true, status: 200, headers: {get: () => null}, json: async () => (
+          warnChecks === 1 ? {serverId: `before-${label}`, loadedRevision: revision, radar: 'no-data',
+            processorFresh: false, processor: null, lastFrameAt: null, timestampConnections: 0} : {
+            serverId: `after-${label}`, loadedRevision: revision, radar: 'no-data',
+            processorFresh: true, lastFrameAt: null, timestampConnections: 0, restart: {state: 'idle'},
+            processor: {
+              input: 'live', receiver: 'NetworkIQ', state: 'live',
+              sampleRate: saved.capture.fs, frequency: saved.capture.fc, receivedAt: Date.now(),
+              receiverHealth: health
+            }
+          }
+        )};
+      };
+      assert.equal(await window.saveConfiguration(), true, `${label}: save completes without 130s stall`);
+      assert.equal(warnChecks, 2, `${label}: resolves immediately`);
+      assert.equal(window.document.getElementById('config-message').className.includes('warning'), true,
+        `${label}: input degradation must surface as warning, not green success`);
+      assert.match(window.document.getElementById('config-message').textContent, /Network IQ input needs attention/);
+      assert.match(window.document.getElementById('config-restart-label').textContent, /Network IQ input warning/);
+    }
+    // In-place command-complete requires matching loadedRevision AND positive startedAt < receivedAt.
+    let cmdChecks = 0;
+    const baseStarted = Date.now() - 100;
+    window.fetch = async (url, options = {}) => {
+      if (url !== '/api/system/status') return prevNetFetch(url, options);
+      cmdChecks++;
+      if (cmdChecks === 1) {
+        return {ok: true, status: 200, headers: {get: () => null}, json: async () => ({
+          serverId: 'same-api', loadedRevision: 'stale-rev', radar: 'no-data',
+          processorFresh: true, lastFrameAt: null, timestampConnections: 0,
+          restart: {state: 'command-complete', startedAt: baseStarted},
+          processor: {input: 'live', receiver: 'NetworkIQ', state: 'live',
+            sampleRate: saved.capture.fs, frequency: saved.capture.fc, receivedAt: baseStarted + 50,
+            receiverHealth: {receiver: 'NetworkIQ', format: 'gnuradio', receiving: false, reason: 'Waiting for a single sender'}}
+        })};
+      }
+      if (cmdChecks === 2) {
+        return {ok: true, status: 200, headers: {get: () => null}, json: async () => ({
+          serverId: 'same-api', loadedRevision: revision, radar: 'no-data',
+          processorFresh: true, lastFrameAt: null, timestampConnections: 0,
+          restart: {state: 'command-complete', startedAt: 0},
+          processor: {input: 'live', receiver: 'NetworkIQ', state: 'live',
+            sampleRate: saved.capture.fs, frequency: saved.capture.fc, receivedAt: baseStarted + 60,
+            receiverHealth: {receiver: 'NetworkIQ', format: 'gnuradio', receiving: false, reason: 'Waiting for a single sender'}}
+        })};
+      }
+      return {ok: true, status: 200, headers: {get: () => null}, json: async () => ({
+        serverId: 'same-api', loadedRevision: revision, radar: 'no-data',
+        processorFresh: true, lastFrameAt: null, timestampConnections: 0,
+        restart: {state: 'command-complete', startedAt: baseStarted},
+        processor: {input: 'live', receiver: 'NetworkIQ', state: 'live',
+          sampleRate: saved.capture.fs, frequency: saved.capture.fc, receivedAt: baseStarted + 120,
+          receiverHealth: {receiver: 'NetworkIQ', format: 'gnuradio', receiving: false, reason: 'Waiting for a single sender'}}
+      })};
+    };
+    const cmdOutcome = await window.monitorRadarRestart({serverId: 'same-api', processor: {receivedAt: baseStarted - 50}});
+    assert.equal(cmdChecks, 3, 'command-complete must reject stale loadedRevision and missing startedAt before accepting fresh post-restart telemetry');
+    assert.equal(cmdOutcome?.waitingForSender, true);
+    assert.equal(cmdOutcome?.inputWarning, false);
+    // Reject mismatched sampleRate, frequency, format, restartActive, processorFresh:false, and fail fast on NetworkIQ error.
+    for (const [label, badStatus] of [
+      ['bad-fs', {serverId: 'n2', loadedRevision: revision, radar: 'no-data', processorFresh: true, restart: {state: 'idle'},
+        processor: {input: 'live', receiver: 'NetworkIQ', state: 'live', sampleRate: saved.capture.fs + 1000, frequency: saved.capture.fc, receivedAt: Date.now(),
+          receiverHealth: {receiver: 'NetworkIQ', format: 'gnuradio', receiving: false, reason: 'Waiting for a single sender'}}}],
+      ['bad-fc', {serverId: 'n2', loadedRevision: revision, radar: 'no-data', processorFresh: true, restart: {state: 'idle'},
+        processor: {input: 'live', receiver: 'NetworkIQ', state: 'live', sampleRate: saved.capture.fs, frequency: saved.capture.fc + 1000, receivedAt: Date.now(),
+          receiverHealth: {receiver: 'NetworkIQ', format: 'gnuradio', receiving: false, reason: 'Waiting for a single sender'}}}],
+      ['bad-format', {serverId: 'n2', loadedRevision: revision, radar: 'no-data', processorFresh: true, restart: {state: 'idle'},
+        processor: {input: 'live', receiver: 'NetworkIQ', state: 'live', sampleRate: saved.capture.fs, frequency: saved.capture.fc, receivedAt: Date.now(),
+          receiverHealth: {receiver: 'NetworkIQ', format: 'pairs', receiving: false, reason: 'Waiting for a single sender'}}}],
+      ['stale-telemetry', {serverId: 'n2', loadedRevision: revision, radar: 'no-data', processorFresh: false, restart: {state: 'idle'},
+        processor: {input: 'live', receiver: 'NetworkIQ', state: 'live', sampleRate: saved.capture.fs, frequency: saved.capture.fc, receivedAt: Date.now(),
+          receiverHealth: {receiver: 'NetworkIQ', format: 'gnuradio', receiving: false, reason: 'Waiting for a single sender'}}}],
+      ['restart-running', {serverId: 'n2', loadedRevision: revision, radar: 'no-data', processorFresh: true, restart: {state: 'running'},
+        processor: {input: 'live', receiver: 'NetworkIQ', state: 'live', sampleRate: saved.capture.fs, frequency: saved.capture.fc, receivedAt: Date.now(),
+          receiverHealth: {receiver: 'NetworkIQ', format: 'gnuradio', receiving: false, reason: 'Waiting for a single sender'}}}],
+      ['receiving-no-frame', {serverId: 'n2', loadedRevision: revision, radar: 'no-data', processorFresh: true, lastFrameAt: null, restart: {state: 'idle'},
+        processor: {input: 'live', receiver: 'NetworkIQ', state: 'live', sampleRate: saved.capture.fs, frequency: saved.capture.fc, receivedAt: Date.now(),
+          receiverHealth: {receiver: 'NetworkIQ', format: 'gnuradio', receiving: true, reason: ''}}}]
+    ]) {
+      let guardChecks = 0;
+      window.fetch = async (url, options = {}) => {
+        if (url !== '/api/system/status') return prevNetFetch(url, options);
+        guardChecks++;
+        return {ok: true, status: 200, headers: {get: () => null}, json: async () => (
+          guardChecks === 1 ? badStatus : {
+            serverId: 'n2', loadedRevision: revision, radar: 'no-data',
+            restart: {state: 'failed', message: `rejected:${label}`}
+          }
+        )};
+      };
+      await assert.rejects(window.monitorRadarRestart({serverId: 'n1'}), new RegExp(`rejected:${label}`));
+      assert.equal(guardChecks, 2, `${label} must not falsely confirm NetworkIQ restart`);
+    }
+    // NetworkIQ processor error (e.g. ZMQ bind port busy) fails fast.
+    window.fetch = async (url, options = {}) => {
+      if (url !== '/api/system/status') return prevNetFetch(url, options);
+      return {ok: true, status: 200, headers: {get: () => null}, json: async () => ({
+        serverId: 'n-err', loadedRevision: revision, radar: 'no-data', processorFresh: true,
+        restart: {state: 'idle'},
+        processor: {input: 'live', receiver: 'NetworkIQ', state: 'error',
+          error: 'Network IQ port busy, select a different loopback port'}
+      })};
+    };
+    await assert.rejects(window.monitorRadarRestart({serverId: 'n1'}), /Network IQ port busy/);
+    // vwiq:// enforces station match and replay mode with dormant NetworkIQ must not early-resolve.
+    saved.capture.device.endpoint = 'vwiq://127.0.0.1:5555/station-a';
+    await window.renderConfiguration();
+    clearBgTimers();
+    let vwiqChecks = 0;
+    window.fetch = async (url, options = {}) => {
+      if (url !== '/api/system/status') return prevNetFetch(url, options);
+      vwiqChecks++;
+      return {ok: true, status: 200, headers: {get: () => null}, json: async () => ({
+        serverId: 'n-vwiq', loadedRevision: revision, radar: 'no-data', processorFresh: true, restart: {state: 'idle'},
+        processor: {input: 'live', receiver: 'NetworkIQ', state: 'live',
+          sampleRate: saved.capture.fs, frequency: saved.capture.fc, receivedAt: Date.now(),
+          receiverHealth: {receiver: 'NetworkIQ', format: 'vwiq', station: vwiqChecks === 1 ? 'wrong-station' : 'station-a',
+            receiving: false, reason: 'Waiting for a single sender'}}
+      })};
+    };
+    const vwiqOutcome = await window.monitorRadarRestart({serverId: 'n1'});
+    assert.equal(vwiqChecks, 2, 'vwiq station mismatch must be rejected before accepting matching station');
+    assert.equal(vwiqOutcome?.waitingForSender, true);
+    // Replay mode with dormant NetworkIQ device must never early-confirm on waiting status.
+    saved.capture.replay = {...saved.capture.replay, state: true, file: '/tmp/test.blah2iq'};
+    await window.renderConfiguration();
+    clearBgTimers();
+    let replayNetChecks = 0;
+    window.fetch = async (url, options = {}) => {
+      if (url !== '/api/system/status') return prevNetFetch(url, options);
+      replayNetChecks++;
+      return {ok: true, status: 200, headers: {get: () => null}, json: async () => (
+        replayNetChecks === 1 ? {
+          serverId: 'n-replay', loadedRevision: revision, radar: 'no-data', processorFresh: true, restart: {state: 'idle'},
+          processor: {input: 'live', receiver: 'NetworkIQ', state: 'live',
+            sampleRate: saved.capture.fs, frequency: saved.capture.fc, receivedAt: Date.now(),
+            receiverHealth: {receiver: 'NetworkIQ', format: 'vwiq', station: 'station-a', receiving: false, reason: 'Waiting for a single sender'}}
+        } : {serverId: 'n-replay', loadedRevision: revision, radar: 'no-data', restart: {state: 'failed', message: 'replay-required-frames'}}
+      )};
+    };
+    await assert.rejects(window.monitorRadarRestart({serverId: 'n-vwiq'}), /replay-required-frames/);
+    assert.equal(replayNetChecks, 2, 'Replay mode must ignore dormant NetworkIQ waiting status');
+    window.fetch = prevNetFetch;
+    window.refreshConfigDiagnostics = prevRefreshDiag;
+    restartAvailableOverride = false;
+
     console.log('Browser DOM tests passed: all-device layout, save validation and disjoint temporal admission.');
   } finally { window.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });
