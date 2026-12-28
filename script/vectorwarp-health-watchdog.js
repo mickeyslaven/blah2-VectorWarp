@@ -249,6 +249,45 @@ async function recover(configFile, baselineFrame) {
   return {...recovered, requested: wanted, receiverStatus: receipt.status, operations: receipt.operations};
 }
 
+const NETWORK_IQ_IDLE_REASONS = new Set([
+  '',
+  'Waiting for a single sender',
+  'Sender disconnected',
+  'No IQ for two seconds',
+  'Checking incoming IQ rate'
+]);
+const NETWORK_IQ_RECONNECT_GRACE_COOLDOWN_MS = 5 * 60 * 1000;
+
+function networkIqEndpointSpec(endpoint) {
+  if (typeof endpoint !== 'string') return {format: null, station: ''};
+  const match = /^(?:(gnuradio|pairs):\/\/127\.0\.0\.1:\d+|(vwiq):\/\/127\.0\.0\.1:\d+\/([a-z0-9_-]{1,31}))$/.exec(endpoint);
+  return match ? {format: match[1] || match[2], station: match[3] || ''} : {format: null, station: ''};
+}
+
+function networkIqInputWarning(health) {
+  if (!health) return false;
+  if (health.rateMismatch === true) return true;
+  const reason = typeof health.reason === 'string' ? health.reason.trim() : '';
+  return Boolean(reason && !NETWORK_IQ_IDLE_REASONS.has(reason));
+}
+
+function isNetworkIqWaiting(config, status) {
+  if (config?.capture?.replay?.state === true || config?.capture?.device?.type !== 'NetworkIQ')
+    return false;
+  const processor = status?.processor;
+  const health = processor?.receiverHealth;
+  if (status?.processorFresh !== true || !processor || !health) return false;
+  if (processor.input !== 'live' || processor.receiver !== 'NetworkIQ' || processor.state !== 'live')
+    return false;
+  if (health.receiver !== 'NetworkIQ' || health.receiving !== false) return false;
+  if (processor.sampleRate !== config.capture.fs || processor.frequency !== config.capture.fc)
+    return false;
+  const expected = networkIqEndpointSpec(config.capture.device.endpoint);
+  if (!expected.format || health.format !== expected.format) return false;
+  if (expected.format === 'vwiq' && health.station !== expected.station) return false;
+  return true;
+}
+
 async function startProcessor(configFile, baselineFrame, expectedRevision) {
   const document = readConfig(configFile);
   if (!document.exists || document.readError || !document.validation.valid)
@@ -269,7 +308,8 @@ async function startProcessor(configFile, baselineFrame, expectedRevision) {
     checkApiRunning();
     await restartHeimdall();
   }
-  const deadline = Date.now() + FRAME_RECOVERY_TIMEOUT_MS;
+  const startRequestedAt = Date.now();
+  const deadline = startRequestedAt + FRAME_RECOVERY_TIMEOUT_MS;
   let lastError = null;
   while (Date.now() < deadline) {
     const current = readConfig(configFile);
@@ -289,6 +329,17 @@ async function startProcessor(configFile, baselineFrame, expectedRevision) {
       if (current.revision !== revision)
         throw new Error('configuration revision changed before processor frames resumed');
       const status = await apiStatus(current.config);
+      if (isNetworkIqWaiting(current.config, status) &&
+          status.configRevision === revision && status.loadedRevision === revision &&
+          Number.isFinite(status.processor?.receivedAt) && status.processor.receivedAt > startRequestedAt) {
+        if (readConfig(configFile).revision !== revision)
+          throw new Error('configuration revision changed before processor frames resumed');
+        const health = status.processor.receiverHealth;
+        return {ok: true, configRevision: revision, processorPid: pid(PROCESSOR),
+          firstRecoveredFrameAt: null, waitingForSender: true,
+          inputWarning: networkIqInputWarning(health),
+          inputWarningReason: health.reason || ''};
+      }
       if (Number.isFinite(status.lastFrameAt) && status.lastFrameAt > (baselineFrame || 0) &&
           Math.abs(Date.now() - status.lastFrameAt) < 30000) {
         if (readConfig(configFile).revision !== revision)
@@ -392,6 +443,42 @@ async function main(argv = process.argv.slice(2)) {
     console.error(`VECTORWARP_LIVENESS_ALERT evidence-statistics-unavailable: ${evidenceErrors.join('; ') || 'unknown persistence failure'}`);
     process.exitCode = 1;
   }
+  if (processorActive && processorPid > 0 && isNetworkIqWaiting(document.config, status)) {
+    const now = Date.now();
+    const health = status.processor.receiverHealth;
+    const inputWarning = networkIqInputWarning(health);
+    const pidChanged = processorPid !== previous.processorPid;
+    const enteringWaiting = !['waiting-for-sender', 'input-degraded'].includes(previous.status);
+    const allowReconnectGrace = pidChanged || (enteringWaiting &&
+      (!Number.isFinite(previous.lastWaitingGraceAt) ||
+        now - previous.lastWaitingGraceAt >= NETWORK_IQ_RECONNECT_GRACE_COOLDOWN_MS));
+    const processorSeenAt = allowReconnectGrace ? now :
+      (Number.isFinite(previous.processorSeenAt) ? previous.processorSeenAt : now);
+    const next = {
+      ...previous,
+      processorPid,
+      processorSeenAt,
+      progressSeenAt: pidChanged ? null :
+        (Number.isFinite(previous.progressSeenAt) ? previous.progressSeenAt : null),
+      processorProgress: processorProgress(processorPid),
+      processorHasFrame: false,
+      lastFrameAt: allowReconnectGrace ? null : (status?.lastFrameAt ?? null),
+      lastWaitingGraceAt: allowReconnectGrace ? now : previous.lastWaitingGraceAt,
+      unhealthySince: null,
+      status: evidenceErrors ? 'evidence-degraded' :
+        inputWarning ? 'input-degraded' : 'waiting-for-sender',
+      configRevision: document.revision,
+      lastProbeAt: now,
+      lastProbeReason: evidenceErrors ? 'evidence-statistics-unavailable' :
+        inputWarning ? 'network-iq-input-degraded' : 'network-iq-waiting-for-sender'
+    };
+    if (inputWarning) next.inputWarningReason = health.reason || 'rate-mismatch';
+    else delete next.inputWarningReason;
+    if (evidenceErrors) next.evidenceErrors = evidenceErrors;
+    else delete next.evidenceErrors;
+    writeState(stateFile, next);
+    return;
+  }
   const decision = evaluateFrameLiveness({now: Date.now(), processorActive, processorPid,
     processorProgress: processorProgress(processorPid),
     lastFrameAt: status?.lastFrameAt ?? null}, previous);
@@ -420,9 +507,17 @@ async function main(argv = process.argv.slice(2)) {
       await startProcessor(configFile, status?.lastFrameAt ?? null) :
       await recover(configFile, status?.lastFrameAt ?? null);
     incident.completedAt = Date.now();
-    next.status = 'recovered'; next.processorPid = incident.recovery.processorPid;
-    next.processorSeenAt = Date.now(); next.lastFrameAt = incident.recovery.firstRecoveredFrameAt;
+    next.status = incident.recovery.waitingForSender ?
+      (incident.recovery.inputWarning ? 'input-degraded' : 'waiting-for-sender') : 'recovered';
+    next.processorPid = incident.recovery.processorPid;
+    next.processorSeenAt = Date.now();
+    next.progressSeenAt = null;
+    next.lastFrameAt = incident.recovery.firstRecoveredFrameAt;
+    next.processorHasFrame = !incident.recovery.waitingForSender &&
+      Number.isFinite(incident.recovery.firstRecoveredFrameAt);
     next.unhealthySince = null;
+    if (incident.recovery.inputWarning) next.inputWarningReason = incident.recovery.inputWarningReason || 'rate-mismatch';
+    else delete next.inputWarningReason;
   } catch (error) {
     incident.failedAt = Date.now(); incident.error = String(error.message).slice(0, 500);
     next.status = 'recovery-failed';
@@ -437,4 +532,4 @@ if (require.main === module)
 
 module.exports = {main, recover, receiverSettlement, requested, sameSettings, startProcessor, processorProgress,
   synchronizeAfterRestart, applicationInterlock, receiverApplicationVerified, evidenceFailure,
-  resetFailed, FRAME_RECOVERY_TIMEOUT_MS, RECEIVER_READINESS_TIMEOUT_MS};
+  isNetworkIqWaiting, resetFailed, FRAME_RECOVERY_TIMEOUT_MS, RECEIVER_READINESS_TIMEOUT_MS};

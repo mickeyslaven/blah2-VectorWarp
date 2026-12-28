@@ -667,6 +667,64 @@ process.stdout.write(yaml.dump(c));'''
             return True
         return False
 
+    def status_indicates_network_iq_waiting(self, status):
+        if not isinstance(status, dict) or status.get('processorFresh') is not True:
+            return False
+        processor = status.get('processor')
+        if not isinstance(processor, dict):
+            return False
+        health = processor.get('receiverHealth')
+        if (processor.get('input') != 'live' or processor.get('receiver') != 'NetworkIQ' or
+                processor.get('state') != 'live' or not isinstance(health, dict) or
+                health.get('receiver') != 'NetworkIQ' or health.get('receiving') is not False):
+            return False
+        cfg_rev = status.get('configRevision')
+        if not isinstance(cfg_rev, str) or not cfg_rev or cfg_rev != status.get('loadedRevision'):
+            return False
+        config = None
+        config_path = getattr(self, 'config', None)
+        cache_key = None
+        if config_path is not None:
+            try:
+                st = config_path.stat()
+                cache_key = (str(config_path), st.st_ino, st.st_mtime_ns, st.st_size)
+            except OSError:
+                self._network_iq_config_cache = None
+            cached = getattr(self, '_network_iq_config_cache', None)
+            if cache_key is not None and cached is not None and cached[0] == cache_key:
+                config = cached[1]
+        if config is None:
+            try:
+                config = self.config_data()
+            except (AttributeError, OSError, ValueError, subprocess.SubprocessError):
+                return False
+            if cache_key is not None:
+                self._network_iq_config_cache = (cache_key, config)
+        capture = config.get('capture') if isinstance(config, dict) else None
+        replay = capture.get('replay') if isinstance(capture, dict) else None
+        device = capture.get('device') if isinstance(capture, dict) else None
+        if (not isinstance(capture, dict) or not isinstance(device, dict) or
+                (isinstance(replay, dict) and replay.get('state') is True) or
+                device.get('type') != 'NetworkIQ'):
+            return False
+        if processor.get('sampleRate') != capture.get('fs') or processor.get('frequency') != capture.get('fc'):
+            return False
+        endpoint = device.get('endpoint')
+        if not isinstance(endpoint, str):
+            return False
+        match = re.fullmatch(
+            r'(?:(gnuradio|pairs)://127\.0\.0\.1:\d+|(vwiq)://127\.0\.0\.1:\d+/([a-z0-9_-]{1,31}))',
+            endpoint,
+        )
+        if not match:
+            return False
+        expected_format = match.group(1) or match.group(2)
+        if health.get('format') != expected_format:
+            return False
+        if expected_format == 'vwiq' and health.get('station') != (match.group(3) or ''):
+            return False
+        return True
+
     def supervise(self, stopping):
         """Foreground launchd target: restart the owned stack after a child dies."""
         delay = 1
@@ -723,6 +781,7 @@ process.stdout.write(yaml.dump(c));'''
                             restart_info = status.get('restart')
                             restart_state = restart_info.get('state') if isinstance(restart_info, dict) else None
                             if (self.status_indicates_replay(status) or
+                                    self.status_indicates_network_iq_waiting(status) or
                                     status.get('setupRequired') is True or
                                     status.get('gainCheckPending') is True or
                                     restart_state in ('scheduled', 'running') or

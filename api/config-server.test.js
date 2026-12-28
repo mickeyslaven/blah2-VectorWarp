@@ -836,7 +836,7 @@ function connect(port) {
     const restartedChild = spawn(process.execPath, [path.join(__dirname, 'server.js'), filename], {
       env: {...process.env, BLAH2_RECEIVER_ORIGINS: 'http://127.0.0.1:49153',
         BLAH2_CONFIG_RESTART_COMMAND: JSON.stringify([process.execPath, '-e', 'process.exit(0)']),
-        BLAH2_RECEIVER_TYPES: 'Kraken',
+        BLAH2_RECEIVER_TYPES: 'Kraken,NetworkIQ',
         VECTORWARP_RESTART_STATUS_FILE: restartReceiptFile},
       stdio: ['ignore', 'ignore', 'pipe']
     });
@@ -932,6 +932,27 @@ function connect(port) {
       assert.equal(readBack6.status, 200);
       assert.equal(readBack6.body.capture.replay.state, true);
       assert.equal(readBack6.body.capture.device.channel_count, 6);
+
+      // PUT /api/config?restart=true with NetworkIQ executes restart helper and returns external-source acceptance.
+      const netCfg = require('./config-store').configurationForReceiver('NetworkIQ');
+      netCfg.network = JSON.parse(JSON.stringify(currentCfg.body.network));
+      netCfg.save = JSON.parse(JSON.stringify(currentCfg.body.save));
+      netCfg.capture.device = {type: 'NetworkIQ', endpoint: 'gnuradio://127.0.0.1:5655'};
+      const preNetCfg = await request('GET', '/api/config');
+      revision = preNetCfg.headers.etag.replace(/^"|"$/g, '');
+      const savedNetRestart = await request('PUT', '/api/config?restart=true', netCfg);
+      assert.equal(savedNetRestart.status, 200, `NetworkIQ restart=true failed: ${JSON.stringify(savedNetRestart.body)}`);
+      assert.equal(savedNetRestart.body.restarting, true);
+      assert.equal(savedNetRestart.body.receiverSync.receiverType, 'NetworkIQ');
+      assert.equal(savedNetRestart.body.receiverSync.acceptance.configurationAuthority, 'External acquisition source');
+      assert.equal(savedNetRestart.body.receiverSync.acceptance.hardwareReadback, false);
+      let netRestartComplete = false;
+      for (let i = 0; i < 200; i++) {
+        const cur = (await request('GET', '/api/system/status')).body;
+        if (cur.restart.state === 'command-complete') { netRestartComplete = true; break; }
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      assert.equal(netRestartComplete, true, 'NetworkIQ restart=true should execute restart command to completion');
     } finally {
       restartedChild.kill('SIGTERM');
       await new Promise(resolve => restartedChild.once('exit', resolve));

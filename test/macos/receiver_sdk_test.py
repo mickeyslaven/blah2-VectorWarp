@@ -84,8 +84,8 @@ def main():
     if args.local_rspduo_kit and not args.include_rspduo:
         parser.error('--local-rspduo-kit requires --include-rspduo')
     core_links = subprocess.check_output(['otool', '-L', str(binary)], text=True)
-    assert not any(name in core_links for name in ('libsdrplay', 'libuhd', 'libhackrf')), \
-        'Optional receiver SDKs must not become required core dependencies'
+    assert not any(name in core_links for name in ('libsdrplay', 'libuhd', 'libhackrf', 'libzmq')), \
+        'Optional receiver SDKs and libzmq must not become required core dependencies'
     service = None
     if args.include_rspduo:
         service = args.sdrplay_service.resolve()
@@ -117,6 +117,13 @@ def main():
     available = {item['receiver']: item for item in report.get('receivers', []) if item.get('compiled') and item.get('moduleLoadable')}
     if 'NetworkIQ' not in available:
         raise SystemExit(f'Network IQ adapter missing or unloadable: {report}')
+    sender = binary.parent / 'blah2-iq-send'
+    if not sender.is_file():
+        raise SystemExit(f'blah2-iq-send missing alongside NetworkIQ-enabled blah2: {sender}')
+    probe = subprocess.run([str(sender)], env=env, text=True,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15)
+    if probe.returncode == 0 or 'Usage:' not in probe.stdout:
+        raise SystemExit(f'blah2-iq-send failed runtime smoke check: rc={probe.returncode} out={probe.stdout!r}')
     required = {'Usrp', 'HackRF'} | ({'RspDuo'} if args.include_rspduo else set())
     if not required <= available.keys(): raise SystemExit(f'compiled/loadable SDK adapters required: {available}')
     results = {}

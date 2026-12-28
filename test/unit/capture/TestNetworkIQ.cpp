@@ -1,9 +1,12 @@
 // Exercise the packaged receiver via its loader and a real loopback PUSH socket.
 #include "capture/NetworkFrame.h"
 #include "capture/ReceiverLoader.h"
+#include <arpa/inet.h>
 #include <cerrno>
 #include <chrono>
 #include <iostream>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <thread>
 #include <unistd.h>
 
@@ -12,8 +15,24 @@ using namespace blah2::network;
 using namespace std::chrono_literals;
 using Bytes = std::vector<unsigned char>;
 
-template<class Condition> void waitFor(Condition ready, const char* error) {
-  for (int n=0; n<300; ++n) {
+int pickFreePort() {
+  int fd=::socket(AF_INET,SOCK_STREAM,0);
+  check(fd>=0,"Cannot allocate probe socket");
+  sockaddr_in addr{};
+  addr.sin_family=AF_INET;
+  addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+  addr.sin_port=0;
+  socklen_t len=sizeof(addr);
+  bool ok=::bind(fd,reinterpret_cast<sockaddr*>(&addr),len)==0 &&
+    ::getsockname(fd,reinterpret_cast<sockaddr*>(&addr),&len)==0;
+  ::close(fd);
+  check(ok,"Cannot reserve ephemeral loopback port");
+  return ntohs(addr.sin_port);
+}
+
+template<class Condition> void waitFor(Condition ready, const char* error, int maxWaitMs=3000) {
+  const int steps=std::max(1,maxWaitMs/10);
+  for (int n=0; n<steps; ++n) {
     if (ready()) return;
     std::this_thread::sleep_for(10ms);
   }
@@ -262,13 +281,107 @@ void exercise(const std::string& mode, int port, int pacing=0) {
     throw;
   }
 }
+void exerciseEdgeCases() {
+  // 1) Invalid URI and sample-rate bounds fail closed.
+  for (const char* badUri : {"gnuradio://0.0.0.0:5555", "gnuradio://127.0.0.1:80",
+      "gnuradio://127.0.0.1:5555/extra", "vwiq://127.0.0.1:5555",
+      "vwiq://127.0.0.1:5555/UPPER", "udp://127.0.0.1:5555"}) {
+    bool rejected=false;
+    try { Address ignored(badUri); (void)ignored; }
+    catch (const std::runtime_error&) { rejected=true; }
+    check(rejected, "Invalid NetworkIQ URI was accepted");
+  }
+  for (uint32_t badRate : {99999u, 61440001u}) {
+    bool recording=false;
+    const std::string uri="gnuradio://127.0.0.1:"+std::to_string(pickFreePort());
+    Blah2ReceiverConfig cfg;
+    cfg.frequency=551000000; cfg.sampleRate=badRate; cfg.address=uri.c_str();
+    cfg.recordingPath=""; cfg.saveIq=&recording;
+    bool rejected=false;
+    try { auto ignored=blah2::load_receiver("NetworkIQ",cfg); (void)ignored; }
+    catch (const std::runtime_error&) { rejected=true; }
+    check(rejected, "Out-of-bounds NetworkIQ sample rate was accepted");
+  }
+
+  // 2) Multi-sender conflict on a single gnuradio:// port is rejected.
+  {
+    const int port=pickFreePort();
+    const std::string uri="gnuradio://127.0.0.1:"+std::to_string(port);
+    Address address(uri);
+    bool recording=false;
+    Blah2ReceiverConfig cfg;
+    cfg.frequency=551000000; cfg.sampleRate=819200; cfg.address=uri.c_str();
+    cfg.recordingPath=""; cfg.saveIq=&recording;
+    auto rx=blah2::load_receiver("NetworkIQ",cfg);
+    IqData a(2*maxPairs), b(2*maxPairs);
+    rx->start();
+    std::exception_ptr failure;
+    std::thread input([&]{ try { rx->process(&a,&b); } catch (...) { failure=std::current_exception(); } });
+    try {
+      Context ctx;
+      Socket s1(ctx,ZMQ_PUSH), s2(ctx,ZMQ_PUSH);
+      s1.option(ZMQ_IMMEDIATE,1); s2.option(ZMQ_IMMEDIATE,1);
+      check(zmq_connect(s1.value,address.endpoint.c_str())==0,"First sender connect failed");
+      std::this_thread::sleep_for(120ms);
+      check(zmq_connect(s2.value,address.endpoint.c_str())==0,"Second sender connect failed");
+      waitFor([&]{ return blah2::receiver_health(rx).find("Use only one sender per port")!=std::string::npos; },
+        "Duplicate sender conflict was not detected");
+      rx->stop(); input.join();
+      if (failure) std::rethrow_exception(failure);
+    } catch (...) {
+      rx->stop();
+      if (input.joinable()) input.join();
+      throw;
+    }
+  }
+
+  // 3) 2-second idle timeout on connected vwiq:// resets cleanly.
+  {
+    const int port=pickFreePort();
+    const std::string uri="vwiq://127.0.0.1:"+std::to_string(port)+"/idle";
+    Address address(uri);
+    bool recording=false;
+    Blah2ReceiverConfig cfg;
+    cfg.frequency=551000000; cfg.sampleRate=2000000; cfg.address=uri.c_str();
+    cfg.recordingPath=""; cfg.saveIq=&recording;
+    auto rx=blah2::load_receiver("NetworkIQ",cfg);
+    IqData a(2*maxPairs), b(2*maxPairs);
+    rx->start();
+    std::exception_ptr failure;
+    std::thread input([&]{ try { rx->process(&a,&b); } catch (...) { failure=std::current_exception(); } });
+    try {
+      Context ctx;
+      Socket tx(ctx,ZMQ_PUSH);
+      tx.option(ZMQ_IMMEDIATE,1); tx.option(ZMQ_SNDTIMEO,2500);
+      check(zmq_connect(tx.value,address.endpoint.c_str())==0,"Idle timeout connect failed");
+      Bytes pkt(sizeof(Frame)+block*pairBytes,0);
+      Frame frame;
+      frame.rate=cfg.sampleRate; frame.frequency=cfg.frequency;
+      frame.stream=9; frame.epoch=1; frame.first=0; frame.count=block; frame.flags=1;
+      std::memcpy(frame.station,"idle",4);
+      std::memcpy(pkt.data(),&frame,sizeof(frame));
+      check(zmq_send(tx.value,pkt.data(),pkt.size(),0)==int(pkt.size()),"Idle timeout send failed");
+      waitFor([&]{ return rx->sample_time_position().available; },"Initial vwiq frame was not admitted");
+      waitFor([&]{ return !rx->sample_time_position().available &&
+        blah2::receiver_health(rx).find("No IQ for two seconds")!=std::string::npos; },
+        "2-second idle timeout did not reset receiver", 6000);
+      rx->stop(); input.join();
+      if (failure) std::rethrow_exception(failure);
+    } catch (...) {
+      rx->stop();
+      if (input.joinable()) input.join();
+      throw;
+    }
+  }
+  std::cout<<"NetworkIQ URI, rate-bounds, multi-sender and 2s idle-timeout checks passed\n";
+}
 }
 
 int main() {
   try {
-    int port=20000+getpid()%9000;
-    for (auto mode:{"gnuradio","pairs","vwiq"}) exercise(mode,port++);
-    for (int pace:{-1,1}) exercise("gnuradio",port++,pace);
+    for (auto mode:{"gnuradio","pairs","vwiq"}) exercise(mode,pickFreePort());
+    for (int pace:{-1,1}) exercise("gnuradio",pickFreePort(),pace);
+    exerciseEdgeCases();
     return 0;
   } catch(const std::exception& error) {
     std::cerr<<error.what()<<'\n';

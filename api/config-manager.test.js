@@ -61,7 +61,7 @@ assert.equal(firstRun.valid, false);
 assert.ok(firstRun.errors.includes('capture.device.type is not supported'));
 
 for (const name of ['HackRF', 'Usrp',
-  'Kraken', 'RspDuo']) {
+  'Kraken', 'RspDuo', 'NetworkIQ']) {
   const result = validateConfig(load(name));
   assert.equal(result.valid, true, `${name}: ${result.errors.join('; ')}`);
 }
@@ -1219,7 +1219,7 @@ assert.equal(validateConfig(portableAircraftClip).valid, true,
 console.log(`Exhaustive type checks passed for ${checked} device-setting leaves; boundary and cross-field tests passed.`);
 
 for (const name of ['HackRF', 'Usrp',
-  'Kraken', 'RspDuo']) {
+  'Kraken', 'RspDuo', 'NetworkIQ']) {
   const candidate = load(name);
   candidate.process.tracker.initiate.doppler_ridge_clutter.enable = true;
   candidate.process.performance.acceleration = 'gpu-resident';

@@ -301,5 +301,30 @@ class BundledKraken(unittest.TestCase):
                         self.assertEqual(service['main'](), 0)
                     self.assertEqual(node_calls[0], 1, f'{action} must spawn Node only once')
 
+            # Non-Kraken receivers (such as NetworkIQ / GNU Radio / PlutoSDR) skip Heimdall
+            # cleanly: check returns 1 (systemd ExecCondition skip) and run returns 0 without
+            # inspecting companion binaries or touching USB.
+            net_capture = {
+                'fs': 2000000, 'fc': 551000000, 'replay': {'state': False},
+                'device': {'type': 'NetworkIQ', 'endpoint': 'gnuradio://127.0.0.1:5555'},
+            }
+            for action, expected_rc in (('check', 1), ('run', 0)):
+                with self.subTest(receiver='NetworkIQ', action=action):
+                    fake_adapter = runpy.run_path(str(root / 'share/heimdall/controller.py'))
+                    fake_adapter['main'] = lambda _argv: (_ for _ in ()).throw(AssertionError('must not launch Heimdall'))
+                    original_run_path = runpy.run_path
+
+                    def intercept_net(path_arg, *args, **kwargs):
+                        if Path(path_arg).name == 'controller.py':
+                            return fake_adapter
+                        return original_run_path(path_arg, *args, **kwargs)
+
+                    with patch('subprocess.check_output', return_value=json.dumps(net_capture).encode()), \
+                         patch('runpy.run_path', side_effect=intercept_net), \
+                         patch('sys.argv', ['service.py', action, '--root', str(root),
+                                            '--config', str(cfg), '--node', 'node']):
+                        service = original_run_path(str(root / 'share/heimdall/service.py'))
+                        self.assertEqual(service['main'](), expected_rc)
+
 
 if __name__ == '__main__': unittest.main()

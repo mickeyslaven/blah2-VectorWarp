@@ -304,6 +304,53 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(launcher.main(['status']), 3)
             self.assertNotIn('sudo', str(run.call_args))
 
+    def test_status_omits_condition_skipped_heimdall_with_clear_note(self):
+        for stdout in (
+            'ActiveState=inactive\nResult=exec-condition\nConditionResult=yes\nConditionTimestamp=Mon 2026-12-28 14:00:00 EST\n',
+            'ActiveState=inactive\nResult=success\nConditionResult=no\nConditionTimestamp=Mon 2026-12-28 14:00:00 EST\n',
+        ):
+            with self.subTest(stdout=stdout.strip()):
+                self.output.seek(0)
+                self.output.truncate(0)
+                calls = []
+
+                def fake_run(args, **kwargs):
+                    calls.append(args)
+                    if args[:2] == [launcher.SYSTEMCTL, 'show']:
+                        return Mock(returncode=0, stdout=stdout)
+                    return Mock(returncode=0)
+
+                with patch.object(launcher.subprocess, 'run', side_effect=fake_run):
+                    self.assertEqual(launcher.main(['status']), 0)
+                self.assertEqual(len(calls), 2)
+                self.assertNotIn('vectorwarp-heimdall.service', calls[1])
+                self.assertIn('used only for local KrakenSDR; skipped by start condition', self.output.getvalue())
+
+    def test_status_retains_heimdall_when_active_failed_never_started_or_probe_fails(self):
+        cases = (
+            Mock(returncode=0, stdout='ActiveState=active\nResult=success\nConditionResult=yes\nConditionTimestamp=Mon 2026-12-28\n'),
+            Mock(returncode=0, stdout='ActiveState=failed\nResult=exit-code\nConditionResult=yes\nConditionTimestamp=Mon 2026-12-28\n'),
+            Mock(returncode=0, stdout='ActiveState=inactive\nResult=success\nConditionResult=no\nConditionTimestamp=\n'),
+            Mock(returncode=0, stdout='ActiveState=inactive\nResult=success\nConditionResult=no\nConditionTimestamp=n/a\n'),
+            Mock(returncode=1, stdout=''),
+            OSError('systemctl unavailable'),
+        )
+        for reply in cases:
+            with self.subTest(reply=repr(reply)):
+                calls = []
+
+                def fake_run(args, **kwargs):
+                    calls.append(args)
+                    if args[:2] == [launcher.SYSTEMCTL, 'show']:
+                        if isinstance(reply, Exception):
+                            raise reply
+                        return reply
+                    return Mock(returncode=3)
+
+                with patch.object(launcher.subprocess, 'run', side_effect=fake_run):
+                    self.assertEqual(launcher.main(['status']), 3)
+                self.assertIn('vectorwarp-heimdall.service', calls[-1])
+
     def test_logs_is_unprivileged_and_never_routes_through_service_actions(self):
         with patch.object(launcher.subprocess, 'run', return_value=Mock(returncode=0)) as run, \
              patch.object(launcher, 'run') as service_run:

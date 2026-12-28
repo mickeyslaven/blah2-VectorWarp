@@ -32,6 +32,8 @@ A fresh, unconfigured installation can preselect a single detected B210. You can
 
 ## Set up GNU Radio Companion
 
+Experimental PlutoSDR support works through this GNU Radio Network IQ path (using a dual-RX synchronized two-channel flowgraph such as a software-unlocked 2-RX ADALM-Pluto or 2-RX Pluto+/AD9361 setup with a shared clock/LO and matched channel rates matching `capture.fs`).
+
 1. Supply synchronized reference and surveillance streams in physical order. Apply DC correction or filters upstream. Match both signal paths in delay, output rate and frequency translation. Preserve complex samples.
 2. On each stream use **Stream to Vector**, complex, length 4,096. Connect the reference to input 0 and surveillance to input 1 of **Streams to Vector**, two inputs, each with vector length 4,096. Check the worker's antenna assignments and automatic input role settings.
 3. Connect a **ZMQ PUSH Sink**, complex, vector length 8,192, address `tcp://127.0.0.1:5555`, bind off, tags off, HWM 8. Start the VectorWarp receiver first. A clocked SDR supplies pacing. The example uses a throttle for its synthetic signal.

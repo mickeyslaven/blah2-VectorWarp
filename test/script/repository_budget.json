@@ -33509,6 +33509,102 @@
           3660
         ]
       }
+    },
+    {
+      "owner": "Carbon Issue #248 NetworkIQ restart/watchdog/status & PlutoSDR homepage fix, 2026-12-28",
+      "purpose": "Confirm live NetworkIQ restart in monitorRadarRestart while surfacing rate/framing warnings, exempt waiting NetworkIQ processors from Linux watchdog and macOS supervisor stale-frame restarts with fresh-telemetry/station/revision guards, omit condition-skipped Heimdall noise from vectorwarp status, assert libzmq/blah2-iq-send packaging contracts, document experimental PlutoSDR support via GNU Radio on homepage/README, and add full P0/P1/P2 NetworkIQ/GNU Radio CI coverage (Carbon oppositional review).",
+      "rejected_reuse": "Existing Kraken upstream/frame-only restart confirmation and live-SDR frame-liveness paths cannot represent NetworkIQ external-sender waiting or systemd ExecCondition skip semantics without receiver-aware checks in config_ui.js, vectorwarp-health-watchdog.js, vectorwarp-macos.py, and script/vectorwarp.",
+      "cleanup_plan": "Maintain exact ceilings and permanent regression tests across test/ui/config-dom.test.js, script/vectorwarp-health-watchdog.test.js, test/packaging/test_launcher.py, test/macos/supervise_health_test.py, and test/packaging/test_repository.py.",
+      "changes": {
+        "context_characters:build-release": [
+          734708,
+          738094
+        ],
+        "context_characters:operational-tools": [
+          1006563,
+          1012794
+        ],
+        "context_characters:operational-tools/contracts": [
+          1233928,
+          1237087
+        ],
+        "context_characters:production": [
+          12839427,
+          12853902
+        ],
+        "context_characters:ui-presentation/contracts": [
+          876591,
+          880849
+        ],
+        "context_characters:ui-settings": [
+          377664,
+          381922
+        ],
+        "context_lines:build-release": [
+          14356,
+          14421
+        ],
+        "context_lines:operational-tools": [
+          18708,
+          18835
+        ],
+        "context_lines:operational-tools/contracts": [
+          22415,
+          22475
+        ],
+        "context_lines:production": [
+          245153,
+          245428
+        ],
+        "context_lines:ui-presentation/contracts": [
+          13930,
+          14009
+        ],
+        "context_lines:ui-settings": [
+          6280,
+          6359
+        ],
+        "context_tokens:build-release": [
+          182299,
+          183131
+        ],
+        "context_tokens:operational-tools": [
+          247012,
+          248487
+        ],
+        "context_tokens:operational-tools/contracts": [
+          294466,
+          295174
+        ],
+        "context_tokens:production": [
+          3218501,
+          3221874
+        ],
+        "context_tokens:ui-presentation/contracts": [
+          230468,
+          231448
+        ],
+        "context_tokens:ui-settings": [
+          94956,
+          95936
+        ],
+        "lines:html": [
+          18700,
+          18779
+        ],
+        "lines:script": [
+          32114,
+          32308
+        ],
+        "oversized_bytes:html/js/config_ui.js": [
+          243435,
+          247697
+        ],
+        "oversized_lines:html/js/config_ui.js": [
+          4362,
+          4441
+        ]
+      }
     }
   ]
 }

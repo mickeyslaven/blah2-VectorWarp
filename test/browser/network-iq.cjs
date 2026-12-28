@@ -110,7 +110,8 @@ async function exercise(browser,width) {
   const start = async () => {
     child = spawn(process.execPath, [path.resolve(__dirname, '../../api/server.js'), file], {
       env: {...process.env, BLAH2_RECEIVER_TYPES: 'Kraken,Usrp,NetworkIQ', VECTORWARP_CYCLE_LEDGER_DIR: dir,
-        VECTORWARP_NODE_REGISTRY: path.join(dir,'nodes.json')},
+        VECTORWARP_NODE_REGISTRY: path.join(dir,'nodes.json'),
+        BLAH2_CONFIG_RESTART_COMMAND: JSON.stringify([process.execPath, '-e', 'process.exit(0)'])},
       stdio: ['ignore', 'ignore', 'inherit']
     });
     const deadline = Date.now()+15000;
@@ -129,16 +130,44 @@ async function exercise(browser,width) {
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     page.setDefaultTimeout(9000);
-    // Supply the slow-link condition without requiring hardware in the UI test.
+    // Supply realistic live Network IQ telemetry without requiring hardware in the UI test.
+    let statusMode = 'rate-warning';
+    let fakeReceivedAt = Date.now();
     await page.route('**/api/system/status*', async route => {
       const response = await route.fetch();
       const data = await response.json();
+      const disk = yaml.load(fs.readFileSync(file,'utf8')).capture || {};
+      const endpoint = String(disk.device?.endpoint || 'gnuradio://127.0.0.1:5555');
+      const match = /^(?:(gnuradio|pairs):\/\/127\.0\.0\.1:\d+|(vwiq):\/\/127\.0\.0\.1:\d+\/([a-z0-9_-]{1,31}))$/.exec(endpoint);
+      const format = match ? (match[1] || match[2]) : 'gnuradio';
+      const station = match?.[3] || '';
+      if (data.restart?.state === 'command-complete') {
+        data.loadedRevision = data.configRevision;
+        if (!Number.isFinite(data.restart.startedAt) || data.restart.startedAt <= 0)
+          data.restart.startedAt = Date.now() - 50;
+      }
+      fakeReceivedAt = Math.max(fakeReceivedAt + 10, (data.restart?.startedAt || Date.now()) + 100);
       data.processorFresh = true;
-      data.processor = {receiver:'NetworkIQ', input:'live', state:'live', receiverHealth:{
-        receiving:false, warmingUp:true, warmupPairs:'1320000', reason:'Checking incoming IQ rate', timing:'unverified', measuredRateHz:1000000, configuredRateHz:2000000,
-        samples:5000000, rateMismatch:true, discontinuities:0, invalidMessages:0, reconnects:0,
-        knownMissingPairs:'0', discardedPairs:'0', bufferedMsAtAppend:7
-      }};
+      if (statusMode === 'port-busy') {
+        data.processor = {receiver:'NetworkIQ', input:'live', state:'error',
+          error:'Network IQ port busy, select a different loopback port', receivedAt: fakeReceivedAt};
+      } else if (statusMode === 'waiting') {
+        data.processor = {receiver:'NetworkIQ', input:'live', state:'live',
+          sampleRate: disk.fs || 2000000, frequency: disk.fc || 551000000, receivedAt: fakeReceivedAt,
+          receiverHealth:{receiver:'NetworkIQ', format, station, receiving:false, warmingUp:false,
+            warmupPairs:'0', reason:'Waiting for a single sender', timing:'unverified',
+            measuredRateHz:0, configuredRateHz: disk.fs || 2000000, samples:0, rateMismatch:false,
+            discontinuities:0, invalidMessages:0, reconnects:0,
+            knownMissingPairs:'0', discardedPairs:'0', bufferedMsAtAppend:0}};
+      } else {
+        data.processor = {receiver:'NetworkIQ', input:'live', state:'live',
+          sampleRate: disk.fs || 2000000, frequency: disk.fc || 551000000, receivedAt: fakeReceivedAt,
+          receiverHealth:{receiver:'NetworkIQ', format, station, receiving:false, warmingUp:true,
+            warmupPairs:'1320000', reason:'Checking incoming IQ rate', timing:'unverified',
+            measuredRateHz:1000000, configuredRateHz: disk.fs || 2000000, samples:5000000,
+            rateMismatch:true, discontinuities:0, invalidMessages:0, reconnects:0,
+            knownMissingPairs:'0', discardedPairs:'0', bufferedMsAtAppend:7}};
+      }
       await route.fulfill({response, json:data});
     });
     try {
@@ -183,9 +212,29 @@ async function exercise(browser,width) {
       await page.locator('#receiver-setup [data-receiver-type="Usrp"]').getByText('Detected',{exact:true}).waitFor();
       assert.equal(await field.inputValue(),valid);
       assert.equal(yaml.load(fs.readFileSync(file,'utf8')).capture.device.endpoint,valid);
+      // Exercise real Save & Restart (#config-save) in the browser across waiting, warning, and port-busy error.
+      const saveRestart = page.locator('#config-save');
+      const saveAndWaitMessage = async (nextEndpoint, mode, pattern, expectedClass) => {
+        statusMode = mode;
+        await field.fill(nextEndpoint);
+        await field.blur();
+        const put = page.waitForResponse(r => r.url().includes('/api/config?restart=true') && r.request().method() === 'PUT');
+        await saveRestart.click();
+        assert.equal((await put).status(), 200);
+        await page.waitForFunction(({re, cls}) => {
+          const el = document.getElementById('config-message');
+          return el && new RegExp(re).test(el.textContent || '') && (!cls || el.className.includes(cls));
+        }, {re: pattern, cls: expectedClass});
+      };
+      const restartWaitEp = width === 390 ? 'gnuradio://127.0.0.1:6520' : 'gnuradio://127.0.0.1:6521';
+      await saveAndWaitMessage(restartWaitEp, 'waiting', 'Network IQ is listening \\(Waiting for a single sender\\)', 'success');
+      const restartWarnEp = width === 390 ? 'pairs://127.0.0.1:6522' : 'vwiq://127.0.0.1:6523/lab';
+      await saveAndWaitMessage(restartWarnEp, 'rate-warning', 'Network IQ input needs attention', 'warning');
+      await saveAndWaitMessage(valid, 'port-busy', 'Network IQ port busy', 'error');
+      statusMode = 'waiting';
       assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
       assert.deepEqual(errors,[]);
-      console.log('PASS',width,valid);
+      console.log('PASS',width,valid,'+ real browser Save & Restart (waiting, rate-warning, port-busy)');
     } catch (error) {
       console.error(await page.locator("dialog[open]").allInnerTexts().catch(()=>[]));
       throw error;

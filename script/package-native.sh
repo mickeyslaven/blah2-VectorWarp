@@ -255,6 +255,7 @@ if [[ $FORMAT == deb ]]; then
     -l"$STAGE/opt/vectorwarp/current/bin" "${shlib_args[@]}")
   shlibs=${shlibs_output#shlibs:Depends=}
   [[ -n $shlibs && $shlibs != "$shlibs_output" ]] || die 'could not derive Debian runtime dependencies'
+  [[ $shlibs == *libzmq* ]] || die "Debian runtime dependencies missing libzmq: $shlibs"
   installed_size=$(du -sk "$STAGE" | awk '{print $1}')
   if $TEST_ONLY; then package_summary='Test-only package: Kraken, USRP and dual HackRF adapters; no RSPduo adapter.'; else package_summary='One package includes Kraken, USRP and dual HackRF adapters plus a local RSPduo source kit. RSPduo requires the separately installed SDRplay API and an explicit local build.'; fi
   # APT installs Recommends by default, keeping stock B210 tools/images/udev
@@ -313,6 +314,9 @@ else
     die "RPM package identity mismatch: $rpm_identity"
   if rpm -qp --requires "$WORK_DIR/$ASSET" | grep -Fxq /usr/bin/node; then
     die 'RPM incorrectly depends on system Node instead of its private runtime'
+  fi
+  if ! rpm -qp --requires "$WORK_DIR/$ASSET" | grep -q 'libzmq\.so'; then
+    die 'RPM runtime dependencies missing libzmq'
   fi
   extracted="$WORK_DIR/rpm-verify"
   install -d "$extracted"

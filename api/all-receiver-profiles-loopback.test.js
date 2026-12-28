@@ -180,7 +180,7 @@ function profile(type) {
     child.kill('SIGTERM');
     await new Promise(resolve => child.once('exit', resolve));
     child = spawn(process.execPath, [path.join(__dirname, 'server.js'), filename], {stdio: ['ignore', 'ignore', 'pipe'],
-      env: {...process.env, BLAH2_RECEIVER_TYPES: 'Kraken,RspDuo,Usrp,HackRF',
+      env: {...process.env, BLAH2_RECEIVER_TYPES: 'Kraken,RspDuo,Usrp,HackRF,NetworkIQ',
         BLAH2_CONFIG_RESTART_COMMAND: JSON.stringify([process.execPath, '-e',
           `require('fs').writeFileSync(${JSON.stringify(marker)}, 'unexpected restart')`])}});
     child.stderr.on('data', value => { stderr += value; });
@@ -191,6 +191,23 @@ function profile(type) {
     assert.equal(readback.body.capture.device.heimdall.gain, 'keep',
       'cold API startup must return the raw saved gain');
     assert.equal(yaml.load(fs.readFileSync(filename, 'utf8')).capture.device.heimdall.gain, 'keep');
+    // Also verify cold API restart preserves a saved NetworkIQ configuration with NetworkIQ enabled.
+    const netCandidate = profile('NetworkIQ');
+    netCandidate.capture.device.endpoint = 'gnuradio://127.0.0.1:5678';
+    const netSaved = await request('PUT', '/api/config?restart=false', netCandidate);
+    assert.equal(netSaved.status, 200, JSON.stringify(netSaved.body));
+    child.kill('SIGTERM');
+    await new Promise(resolve => child.once('exit', resolve));
+    child = spawn(process.execPath, [path.join(__dirname, 'server.js'), filename], {stdio: ['ignore', 'ignore', 'pipe'],
+      env: {...process.env, BLAH2_RECEIVER_TYPES: 'Kraken,RspDuo,Usrp,HackRF,NetworkIQ',
+        BLAH2_CONFIG_RESTART_COMMAND: JSON.stringify([process.execPath, '-e',
+          `require('fs').writeFileSync(${JSON.stringify(marker)}, 'unexpected restart')`])}});
+    child.stderr.on('data', value => { stderr += value; });
+    const netRestarted = await waitForApi();
+    assert.equal(netRestarted.body.setupRequired, false,
+      'cold API startup must preserve saved NetworkIQ without requiring setup');
+    assert.deepEqual((await request('GET', '/api/config')).body.capture.device,
+      {type: 'NetworkIQ', endpoint: 'gnuradio://127.0.0.1:5678'});
     assert.equal(fs.existsSync(marker), false, 'restart=false must never invoke the restart command');
     console.log('Five receiver profiles validated and saved through the loopback API. Only Kraken used a simulated upstream.');
   } finally {

@@ -223,6 +223,28 @@ def open_web():
     print('On another device, use this computer\'s address instead of the loopback address, if configured to listen on the network.')
 
 
+def heimdall_condition_skipped():
+    try:
+        result = subprocess.run(
+            [SYSTEMCTL, 'show', '-p', 'ActiveState', '-p', 'Result',
+             '-p', 'ConditionResult', '-p', 'ConditionTimestamp',
+             'vectorwarp-heimdall.service'],
+            text=True, capture_output=True, check=False, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if result.returncode != 0 or not isinstance(result.stdout, str):
+        return False
+    props = dict(line.split('=', 1) for line in result.stdout.splitlines() if '=' in line)
+    if props.get('ActiveState') != 'inactive':
+        return False
+    if props.get('Result') == 'exec-condition':
+        return True
+    cond_ts = props.get('ConditionTimestamp', '').strip()
+    return (props.get('Result') == 'success' and
+            props.get('ConditionResult') == 'no' and
+            bool(cond_ts) and cond_ts.lower() != 'n/a')
+
+
 def main(args):
     if len(args) > 1:
         print(HELP, file=sys.stderr)
@@ -239,10 +261,16 @@ def main(args):
             raise RuntimeError('Internal web activation requires administrator authentication.')
         print(action(command))
     elif command == 'status':
-        return subprocess.run([SYSTEMCTL, '--no-pager', '--full', 'status', API,
-                               SOCKET, BROKER, PROCESSOR, RESTART,
-                               WATCHDOG_TIMER, WATCHDOG,
-                               'vectorwarp-heimdall.service', 'vectorwarp-kraken-build.service'], check=False).returncode
+        units = [API, SOCKET, BROKER, PROCESSOR, RESTART, WATCHDOG_TIMER, WATCHDOG]
+        skipped_heimdall = heimdall_condition_skipped()
+        if not skipped_heimdall:
+            units.append('vectorwarp-heimdall.service')
+        units.append('vectorwarp-kraken-build.service')
+        returncode = subprocess.run([SYSTEMCTL, '--no-pager', '--full', 'status', *units],
+                                    check=False).returncode
+        if skipped_heimdall:
+            print('Note: vectorwarp-heimdall.service is inactive (used only for local KrakenSDR; skipped by start condition).')
+        return returncode
     elif command == 'logs':
         return subprocess.run(['/usr/bin/journalctl', '--no-pager', '-n', '100',
                                '-u', API, '-u', BROKER, '-u', PROCESSOR,

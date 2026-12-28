@@ -63,6 +63,15 @@ assert.equal(networkStatus({configuredRateHz: 1000000}).valid, false);
 assert.equal(networkStatus({warmupPairs: '18446744073709551616'}).valid, false);
 assert.equal(networkStatus({knownMissingPairs: '-1'}).valid, false);
 assert.equal(networkStatus({receiving: false, format: 'vwiq', warmingUp: true}).valid, false);
+const waitingNet = networkStatus({receiving: false, warmingUp: false, measuredRateHz: 0,
+  samples: 0, reason: 'Waiting for a single sender'});
+assert.equal(waitingNet.valid, true);
+assert.equal(waitingNet.value.receiverHealth.rateMismatch, false);
+assert.equal(networkStatus({format: 'pairs', measuredRateHz: 2000000}).valid, true);
+const vwiqActive = networkStatus({format: 'vwiq', station: 'station-a', timing: 'source-relative',
+  measuredRateHz: 2000000, receiving: true});
+assert.equal(vwiqActive.valid, true);
+assert.equal(vwiqActive.value.receiverHealth.station, 'station-a');
 const automaticStartup = {...startup, requested: {...startup.requested,
   sampleCounterScale: 3, sampleCounterScalePolicy: 'auto'}};
 assert.equal(status({...live, receiverStartup: automaticStartup}).valid, true);

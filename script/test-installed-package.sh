@@ -152,6 +152,9 @@ podman exec "$container" bash -euo pipefail -c '
       if (report.schema !== 1 || report.portableGpu !== true || report.widebandGpu !== true || report.residentGpu !== true) process.exit(1);
     });
   '\''
+  test -x /opt/vectorwarp/current/bin/blah2-iq-send
+  sender_probe=$(/opt/vectorwarp/current/bin/blah2-iq-send 2>&1 || true)
+  case "$sender_probe" in *Usage:*) ;; *) echo "blah2-iq-send smoke failed: $sender_probe" >&2; exit 1 ;; esac
 ' >"$evidence/installed-capabilities.log" 2>&1
 podman cp "$source_root/test/packaging/service_account_exec.py" "$container:/tmp/service_account_exec.py"
 podman cp "$source_root/test/packaging/installed_reinstall_test.py" "$container:/tmp/installed_reinstall_test.py"

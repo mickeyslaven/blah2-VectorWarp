@@ -5,7 +5,7 @@ const path = require('path');
 const vm = require('vm');
 const {EventEmitter} = require('events');
 const {main: watchdogMain, receiverSettlement, requested, sameSettings, synchronizeAfterRestart, applicationInterlock,
-  processorProgress, evidenceFailure, FRAME_RECOVERY_TIMEOUT_MS, RECEIVER_READINESS_TIMEOUT_MS} =
+  processorProgress, evidenceFailure, isNetworkIqWaiting, FRAME_RECOVERY_TIMEOUT_MS, RECEIVER_READINESS_TIMEOUT_MS} =
   require('./vectorwarp-health-watchdog');
 const {evaluateFrameLiveness} = require('../api/frame-liveness');
 
@@ -584,6 +584,187 @@ assert.equal(skippedDecision.action, 'start-processor',
     assert.equal(st.status, 'recovered');
     assert.equal(st.attempts.length, 2);
     assert.equal(processorActive, true);
+  }
+  // Issue #248: Watchdog must not restart an active NetworkIQ processor waiting for an external
+  // GNU Radio / IQ sender, while still recovering crashed, stale-telemetry, or stalled-receiving processors.
+  {
+    const netCfg = {capture: {fc: 551000000, fs: 2000000, replay: {state: false},
+      device: {type: 'NetworkIQ', endpoint: 'gnuradio://127.0.0.1:5555'}}};
+    const waitingStatus = {processorFresh: true, processor: {input: 'live', receiver: 'NetworkIQ',
+      state: 'live', sampleRate: 2000000, frequency: 551000000, receivedAt: 900000,
+      receiverHealth: {receiver: 'NetworkIQ', format: 'gnuradio', station: '', receiving: false, reason: 'Waiting for a single sender'}}};
+    assert.equal(isNetworkIqWaiting(netCfg, waitingStatus), true);
+    assert.equal(isNetworkIqWaiting(netCfg, {...waitingStatus, processorFresh: false}), false);
+    assert.equal(isNetworkIqWaiting(netCfg, {...waitingStatus, processor: {...waitingStatus.processor, state: 'error'}}), false);
+    assert.equal(isNetworkIqWaiting(netCfg, {...waitingStatus, processor: {...waitingStatus.processor, input: 'replay'}}), false);
+    assert.equal(isNetworkIqWaiting(netCfg, {...waitingStatus, processor: {...waitingStatus.processor, receiver: 'Usrp'}}), false);
+    assert.equal(isNetworkIqWaiting(netCfg, {...waitingStatus, processor: {...waitingStatus.processor, sampleRate: 2400000}}), false);
+    assert.equal(isNetworkIqWaiting(netCfg, {...waitingStatus, processor: {...waitingStatus.processor, frequency: 527000000}}), false);
+    assert.equal(isNetworkIqWaiting(netCfg, {...waitingStatus, processor: {...waitingStatus.processor,
+      receiverHealth: {...waitingStatus.processor.receiverHealth, receiver: 'Usrp'}}}), false);
+    assert.equal(isNetworkIqWaiting(netCfg, {...waitingStatus, processor: {...waitingStatus.processor,
+      receiverHealth: {...waitingStatus.processor.receiverHealth, receiving: true}}}), false);
+    assert.equal(isNetworkIqWaiting(netCfg, {...waitingStatus, processor: {...waitingStatus.processor,
+      receiverHealth: {...waitingStatus.processor.receiverHealth, format: 'vwiq'}}}), false);
+    assert.equal(isNetworkIqWaiting({...netCfg, capture: {...netCfg.capture, replay: {state: true}}}, waitingStatus), false);
+    const vwiqCfg = {capture: {fc: 551000000, fs: 2000000, replay: {state: false},
+      device: {type: 'NetworkIQ', endpoint: 'vwiq://127.0.0.1:5555/station-a'}}};
+    const vwiqStatus = {...waitingStatus, processor: {...waitingStatus.processor,
+      receiverHealth: {...waitingStatus.processor.receiverHealth, format: 'vwiq', station: 'station-a'}}};
+    assert.equal(isNetworkIqWaiting(vwiqCfg, vwiqStatus), true);
+    assert.equal(isNetworkIqWaiting(vwiqCfg, {...vwiqStatus, processor: {...vwiqStatus.processor,
+      receiverHealth: {...vwiqStatus.processor.receiverHealth, station: 'station-b'}}}), false);
+
+    const operations = [];
+    let clock = 800000, processorActive = true, processorPidNum = 77, receiving = false, frameAt = null;
+    let processorFresh = true, receivedAt = 800000, rateMismatch = false, healthReason = 'Waiting for a single sender';
+    let evidenceStatus = 'healthy', staleBeforeAdvance = false;
+    const stateStore = new Map();
+    const sandbox = {__dirname, module: {exports: {}}, console: {error() {}, log() {}},
+      Date: class extends Date {static now() {return clock;}},
+      process: {argv: [], exitCode: 0},
+      setTimeout(callback, delay) {clock += delay; queueMicrotask(callback);}};
+    sandbox.require = name => {
+      if (name === 'fs') return {
+        existsSync: fs.existsSync,
+        lstatSync: p => {
+          if (stateStore.has(p)) return {isFile: () => true, size: stateStore.get(p).length};
+          const e = new Error('ENOENT'); e.code = 'ENOENT'; throw e;
+        },
+        readFileSync: p => stateStore.get(p),
+        mkdirSync: () => {},
+        writeFileSync: (p, v) => stateStore.set(p, v),
+        renameSync: (a, b) => { stateStore.set(b, stateStore.get(a)); stateStore.delete(a); }
+      };
+      if (name.endsWith('/config-store')) return {readConfig: () => ({exists: true,
+        validation: {valid: true}, revision: 'rev-net', config: {...netCfg, network: {ip: '127.0.0.1', ports: {api: 1}}}})};
+      if (name === 'child_process') return {execFileSync: (_file, args) => {
+        operations.push(args.join(' '));
+        if (args.includes('stop') && args.includes('vectorwarp-processor.service')) processorActive = false;
+        if (args[0] === 'start' && args[1] === 'vectorwarp-processor.service') {
+          processorActive = true;
+          processorPidNum += 1;
+          if (!staleBeforeAdvance) receivedAt = clock + 1;
+        }
+        if (args[0] === 'is-active' && !processorActive) throw new Error('inactive');
+        if (args[0] === 'show' && args.includes('--property=Result'))
+          return 'ActiveState=active\nResult=success\n';
+        return args[0] === 'show' ? (processorActive ? String(processorPidNum) : '0') : '';
+      }};
+      if (name === 'http') return {get: (_options, callback) => {
+        const req = new EventEmitter(), res = new EventEmitter();
+        res.statusCode = 200; res.setEncoding = () => {};
+        queueMicrotask(() => {
+          callback(res);
+          res.emit('data', JSON.stringify({
+            configRevision: 'rev-net', loadedRevision: 'rev-net', gainCheckPending: false,
+            restart: {state: 'idle'}, lastFrameAt: frameAt, processorFresh,
+            featureDiagnostics: {
+              evidenceStatistics: evidenceStatus === 'degraded'
+                ? {status: 'degraded', channels: [{id: 'primary', errors: ['ENOSPC']}]}
+                : {status: 'healthy', channels: []}
+            },
+            processor: processorFresh ? {
+              input: 'live', receiver: 'NetworkIQ', state: 'live',
+              sampleRate: 2000000, frequency: 551000000, receivedAt,
+              receiverHealth: {receiver: 'NetworkIQ', format: 'gnuradio', station: '', receiving,
+                rateMismatch, reason: receiving ? '' : healthReason}
+            } : null
+          }));
+          res.emit('end');
+        });
+        return req;
+      }};
+      return require(name);
+    };
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'vectorwarp-health-watchdog.js'), 'utf8'), sandbox);
+    const {main: netMain, startProcessor: netStartProcessor} = sandbox.module.exports;
+
+    // 1) Idle waiting past startupGraceMs + staleAfterMs never stops or restarts processor.
+    await netMain(['/inert/config', '/inert/state.json']);
+    clock += 180000; receivedAt = clock;
+    await netMain(['/inert/config', '/inert/state.json']);
+    assert(!operations.some(op => op.includes('stop ') || op.startsWith('start ')),
+      'watchdog must not cycle an active NetworkIQ processor waiting for a GNU Radio sender');
+    let netSt = JSON.parse(stateStore.get('/inert/state.json'));
+    assert.equal(netSt.status, 'waiting-for-sender');
+    assert.equal(netSt.lastProbeReason, 'network-iq-waiting-for-sender');
+    assert.equal(netSt.processorPid, 77);
+
+    // 2) External rate mismatch / framing error is surfaced as input-degraded (not hidden as waiting-for-sender).
+    rateMismatch = true; healthReason = 'Incoming IQ rate unstable or different from configured rate';
+    await netMain(['/inert/config', '/inert/state.json']);
+    netSt = JSON.parse(stateStore.get('/inert/state.json'));
+    assert.equal(netSt.status, 'input-degraded');
+    assert.equal(netSt.lastProbeReason, 'network-iq-input-degraded');
+    assert.match(netSt.inputWarningReason, /Incoming IQ rate unstable/);
+    rateMismatch = false; healthReason = 'Waiting for a single sender';
+
+    // 3) Evidence persistence degradation still alerts loudly even while NetworkIQ is waiting.
+    evidenceStatus = 'degraded'; sandbox.process.exitCode = 0;
+    await netMain(['/inert/config', '/inert/state.json']);
+    netSt = JSON.parse(stateStore.get('/inert/state.json'));
+    assert.equal(netSt.status, 'evidence-degraded');
+    assert.equal(netSt.lastProbeReason, 'evidence-statistics-unavailable');
+    assert.equal(sandbox.process.exitCode, 1);
+    evidenceStatus = 'healthy'; sandbox.process.exitCode = 0;
+
+    // 4) After sender disconnects, waiting again clears unhealthySince + grants bounded reconnect grace,
+    //    and a second rapid flap within the 5-minute cooldown does NOT reset processorSeenAt again.
+    receiving = true; frameAt = clock;
+    await netMain(['/inert/config', '/inert/state.json']);
+    receiving = false; clock += 120000; receivedAt = clock;
+    await netMain(['/inert/config', '/inert/state.json']);
+    assert(!operations.some(op => op.includes('stop ') || op.startsWith('start ')),
+      'sender disconnect must return to waiting-for-sender without killing processor');
+    netSt = JSON.parse(stateStore.get('/inert/state.json'));
+    assert.equal(netSt.status, 'waiting-for-sender');
+    assert.equal(netSt.processorHasFrame, false);
+    assert.equal(netSt.lastFrameAt, null);
+    const firstGraceAt = netSt.lastWaitingGraceAt;
+    receiving = true; frameAt = clock; clock += 20000;
+    await netMain(['/inert/config', '/inert/state.json']);
+    receiving = false; clock += 20000; receivedAt = clock;
+    await netMain(['/inert/config', '/inert/state.json']);
+    netSt = JSON.parse(stateStore.get('/inert/state.json'));
+    assert.equal(netSt.lastWaitingGraceAt, firstGraceAt,
+      'rapid flapping within 5-minute cooldown must not repeatedly reset reconnect startup grace');
+
+    // 5) startProcessor() must reject stale pre-stop processorStatus (receivedAt <= startRequestedAt).
+    operations.length = 0;
+    processorActive = false; frameAt = null; staleBeforeAdvance = true;
+    receivedAt = clock - 1000;
+    await assert.rejects(netStartProcessor('/inert/config', null, 'rev-net'), /frames did not advance/);
+    staleBeforeAdvance = false;
+
+    // 6) Crashed/inactive NetworkIQ processor is restarted and settles into waiting-for-sender once fresh heartbeat arrives.
+    operations.length = 0; stateStore.clear();
+    processorActive = false; frameAt = null;
+    await netMain(['/inert/config', '/inert/state.json']);
+    clock += 35000;
+    await netMain(['/inert/config', '/inert/state.json']);
+    assert(operations.includes('start vectorwarp-processor.service'),
+      'inactive NetworkIQ processor must still be started by watchdog');
+    netSt = JSON.parse(stateStore.get('/inert/state.json'));
+    assert.equal(netSt.status, 'waiting-for-sender');
+    assert.equal(netSt.processorPid, processorPidNum);
+    assert.equal(netSt.progressSeenAt, null);
+
+    // 7) Active NetworkIQ processor that IS receiving IQ but stops advancing frames MUST still invoke recover().
+    operations.length = 0; stateStore.clear();
+    processorActive = true; receiving = true; processorFresh = true; frameAt = clock;
+    await netMain(['/inert/config', '/inert/state.json']);
+    clock += 40000;
+    await netMain(['/inert/config', '/inert/state.json']);
+    clock += 35000;
+    const beforeRecover = clock;
+    await netMain(['/inert/config', '/inert/state.json']);
+    assert(operations.includes('--job-mode=ignore-dependencies stop vectorwarp-processor.service'),
+      'stalled frames while receiving=true must still invoke recover()');
+    assert(clock - beforeRecover <= FRAME_RECOVERY_TIMEOUT_MS);
+    netSt = JSON.parse(stateStore.get('/inert/state.json'));
+    assert.equal(netSt.status, 'recovery-failed');
+    assert.equal(sandbox.process.exitCode, 1);
   }
   console.log('PASS exact RF preservation and bounded receiver-readiness retry');
 })().catch(error => { console.error(error); process.exitCode = 1; });
