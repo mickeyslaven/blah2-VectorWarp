@@ -9,8 +9,9 @@ tracking, receiver configuration or API defaults. The paired recorded-IQ
 unapproved research strata are not stable-publication prerequisites.
 
 The default remains `frozen-baseline-prospective-operational-v1`. An explicitly
-authorized single release may instead use `bounded-functional-v1`, described
-below. The two modes are different claims, never interchangeable receipts.
+authorized single release may instead use `bounded-functional-v1` or
+`operator-steady-state-v1`, described below. These modes are different claims,
+never interchangeable receipts.
 
 This is a bounded non-regression check, not statistical significance, causal RF
 improvement, long-duration reliability, whole-pass continuity, or an operational
@@ -196,6 +197,26 @@ about 20 minutes. Inconclusive samples reset that clock; actual faults remain
 sticky. Exact-source hosted CI, physical FP32/FP64 product/unified-corpus parity,
 package installation/upgrade and all signatures remain mandatory. Release notes
 must disclose the selected mode and unevaluated whole-pass yield claim.
+
+## Explicit single-release operator steady-state mode (`operator-steady-state-v1`)
+
+For an operator-authorized single release where live steady-state stability and
+cadence are evaluated directly without a frozen whole-pass baseline comparison,
+`tools/vectorwarp_release_regression.py` and
+`tools/vectorwarp_operational_acceptance.py` also support
+`evaluationMode: operator-steady-state-v1`:
+
+- **Policy schema:** `vectorwarp-steady-state-release-policy-v1`
+- **Input schema:** `vectorwarp-steady-state-release-input-v1`
+- **Authorization schema:** `vectorwarp-steady-state-release-authorization-v1`
+  (pinned by `steadyStateAuthorizationSha256`, binding the exact candidate
+  `sourceCommit`, `releaseVersion`, `candidateRunId`, `candidateRunAttempt`,
+  node identities, `authorizedAtEpoch`, and operator `reason`)
+
+Like `bounded-functional-v1`, this mode is strictly single-release, never
+selected implicitly by default, requires exact-source CI, physical GPU parity,
+package verification, and signatures, and must be disclosed explicitly in
+release notes rather than represented as whole-pass non-regression.
 
 ## Degraded operation, fallback resilience, and fault isolation
 

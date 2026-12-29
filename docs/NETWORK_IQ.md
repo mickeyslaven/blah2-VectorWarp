@@ -14,7 +14,7 @@ node api/config-generate.js NetworkIQ > station.yml
 node script/network-iq-worker.cjs station.yml station-a /tmp/worker-a 25400
 ```
 
-Use your normal toolchain and receiver options with the CMake command. The receiver status must show NetworkIQ as compiled and loadable. The worker reads a site configuration, creates a **new** private directory and launches a loopback API and processor. Do not reuse an existing directory. It keeps site and processing settings, reassigns application ports consecutively from the given port, redirects recordings and evidence paths, disables truth feeds, track forwarding, manifold recording, automatic clips, cutouts and automatic cleanup, and sets an independent node ID and registry. Use absolute paths for input calibration and cue files. Review the generated configuration before using custom paths. Keep enough free space for manual recordings. Use an independent port range and log file for each process.
+Use your normal toolchain and receiver options with the CMake command (for example, add `-DBLAH2_ENABLE_RSPDUO=OFF` or `-DBLAH2_LOCAL_BUILD_RSPDUO=ON` if SDRplay Hardware API 3.15 is not installed locally). The receiver status must show NetworkIQ as compiled and loadable. The worker reads a site configuration, creates a **new** private directory and launches a loopback API and processor. Do not reuse an existing directory. It keeps site and processing settings, reassigns application ports consecutively from the given port, redirects recordings and evidence paths, disables truth feeds, track forwarding, manifold recording, automatic clips, cutouts and automatic cleanup, and sets an independent node ID and registry. Use absolute paths for input calibration and cue files. Review the generated configuration before using custom paths. Keep enough free space for manual recordings. Use an independent port range and log file for each process.
 
 Open the worker at [127.0.0.1 on port 25400](http://127.0.0.1:25400). From a second terminal with GNU Radio 3.10 and gr-zeromq, run the paired test source against the generated 2 MS/s profile.
 
@@ -28,7 +28,7 @@ Set the site's actual frequency and output sample rate before starting a physica
 
 In a build with Network IQ enabled, open Settings and start or review setup. Select **Receiver**, choose **Network IQ**, and enter the endpoint. The wizard shows the matching GNU Radio connection address or VectorWarp sender instructions. Use **Save step & Continue** to store the receiver, then enter the output frequency and sample rate. The final review shows the saved endpoint.
 
-A fresh, unconfigured installation can preselect a single detected B210. You can change it before saving. Once you select Network IQ, the setup assistant ignores stale discovery results. A later receiver scan may still list the B210, and switching to it requires an explicit selection. Leave the radio under GNU Radio's control while using this input.
+A fresh, unconfigured installation can preselect a single detected local receiver (such as a B210). You can change it before saving. Once you select Network IQ, the setup assistant ignores stale discovery results. A later receiver scan may still list the B210, and switching to it requires an explicit selection. Leave the radio under GNU Radio's control while using this input.
 
 ## Set up GNU Radio Companion
 

@@ -100,9 +100,8 @@ process:
   bearing:
     enable: true
     method: covariance_mvdr       # coherent_beam_bank remains the default
-    reference_anchor: live_eigenbeam # fixed_site rejects live anchor wander
+    reference_anchor: live_eigenbeam # fixed_site or fixed_site_projected
     scan_beams: 60                # surveillance-beam multiple, at most 127
-    candidate_peaks: 3
     guard_radius: 1
     training_radius: 3
     diagonal_loading: 0.01
@@ -129,11 +128,13 @@ compare while the established detection and Retina paths remain fixed.
 `reference_anchor` controls only the fine bearing refinement bank. The default,
 `live_eigenbeam`, preserves the adaptive reference response. `fixed_site` uses
 the measured manifold response at the configured direct-path angle, or the
-ideal array response when no measured manifold is loaded. It does not alter
-reference synthesis, clutter cancellation, detection maps, tracking, or Retina
-publication. At 2.4 MSPS a delay sample spans about 125 m one-way, so ordinary
-roof multipath cannot be isolated by selecting an earlier delay sample; an
-absolute site/manifold response is the appropriate constraint.
+ideal array response when no measured manifold is loaded. `fixed_site_projected`
+is an opt-in experimental five-channel GPU-resident variant using an ideal
+covariance bearing bank with zero direct null and no measured bearing manifold.
+None of these alter reference synthesis, clutter cancellation, detection maps,
+tracking, or Retina publication. At 2.4 MSPS a delay sample spans about 125 m
+one-way, so ordinary roof multipath cannot be isolated by selecting an earlier
+delay sample; an absolute site/manifold response is the appropriate constraint.
 
 The recorder rejects stale ADS-B truth, ambiguous delay/Doppler assignments,
 and elevations above `max_elevation_deg`. A planar azimuth manifold cannot fold
@@ -175,15 +176,21 @@ anchor is stored in a separate reference stream and is never treated as an
 aircraft response.
 
 VectorWarp can learn the response in its actual installation without a
-site-specific external recorder. Collection starts automatically when coherent
-Kraken detection, confirmed geometry/orientation, and ADS-B truth are available;
-`enabled: false` remains an explicit opt-out. It publishes only the complex surveillance-channel values at accepted radar cells,
+site-specific external recorder. Collection starts automatically (`enabled: auto`)
+when a live coherent array receiver (`Kraken` or experimental `Cr8`) runs
+`coherent_beam_bank` or `noise_whitened_beam_bank` (not `lcmv_beam_bank`) with
+`gain_control: fixed` and valid applied gain metadata, detection, confirmed
+mapping/geometry/orientation, a configured `network.ports.manifold`, and ADS-B
+truth; `enabled: false` remains an explicit opt-out. It publishes only the complex surveillance-channel values at accepted radar cells,
 matches them to fresh aircraft from VectorWarp's configured ADS-B source, and
 appends bounded, rotating JSONL. ADS-B supplies offline labels only; it never
 enters detection, tracking, bearing inference, or Retina output.
 
-The recorder requires a Kraken receiver, coherent fusion, detection, confirmed
-mapping/geometry/orientation, and enabled ADS-B. Collection works on both CPU
+The recorder requires a live (`!replay`) coherent array receiver (`Kraken` or
+experimental `Cr8`), `coherent_beam_bank` or `noise_whitened_beam_bank` fusion
+(not `lcmv_beam_bank`), `gain_control: fixed` with valid requested and applied
+gain metadata, detection, confirmed mapping/geometry/orientation,
+`network.ports.manifold`, and enabled ADS-B. Collection works on both CPU
 and GPU-resident coherent processing paths:
 
 ```yaml

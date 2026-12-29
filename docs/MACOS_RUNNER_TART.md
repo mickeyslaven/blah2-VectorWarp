@@ -5,8 +5,8 @@ directly on a long-lived macOS 26 (Tahoe) desktop host introduces four operation
 
 1. **Higher minimum OS floor (`--minimum-os 26.0`):** Homebrew on macOS 26 installs
    `arm64_tahoe` bottles whose Mach-O `minos` is `26.0`. Because `script/package-macos-standalone.py`
-   audits every bundled dylib against `--minimum-os` and requires both universal architectures
-   to match, building on macOS 26 prevents targeting macOS 15 (Sequoia) users.
+   audits every bundled dylib against `--minimum-os`, building on macOS 26
+   prevents targeting macOS 15 (Sequoia) users.
 2. **Multi-version Homebrew Cellar & `uhd` collisions:** Long-lived hosts accumulate older
    unlinked formula kegs and share `/opt/homebrew` between stock `uhd` (`macos.yml`) and
    `vectorwarp/release-build/vectorwarp-uhd` (`macos-standalone.yml`).
@@ -32,7 +32,7 @@ tart clone ghcr.io/cirruslabs/macos-sequoia-xcode:latest vw-macos15-base
 tart run --no-graphics vw-macos15-base &
 # SSH into the VM (default user/pass: admin/admin; harden password & SSH key first), then:
 #   brew install cmake ninja ccache pkgconf asio boost rapidyaml cpp-httplib \
-#     armadillo fftw rapidjson catch2 hackrf eigen libusb vulkan-loader \
+#     armadillo fftw rapidjson catch2 hackrf zeromq eigen libusb vulkan-loader \
 #     vulkan-headers glslang molten-vk python@3.12
 #   Install GitHub Actions runner in ~/actions-runner (unconfigured)
 #   Shut down the VM cleanly so vw-macos15-base is an immutable golden snapshot.
@@ -57,15 +57,15 @@ tart run --no-graphics \
   "$vm"
 ```
 
-### 3. Restoring macOS 15+ Universal Installer Compatibility
+### 3. Restoring macOS 15+ Apple Silicon Installer Compatibility
 
 Once the `vectorwarp-macos-arm64` runner is backed by macOS 15 (Sequoia):
 
 1. Set repository variable `VECTORWARP_MACOS_MINIMUM_OS` to `15.0` (defaults to `26.0`
    while the bare-metal macOS 26 host is still active).
 2. Run a cache-free `workflow_dispatch` of `macos-standalone.yml` (`release_candidate=true`)
-   on `main` and verify both `arm64` and `x86_64` pass `package-macos-standalone.py audit`
-   with `minimum_os: "15.0"`.
+   on `main` and verify `arm64` passes `package-macos-standalone.py audit`
+   with `minimum_os: "15.0"` (Intel `x86_64` macOS builds are retired).
 
 ### 4. Host-Side CPU Contention Guard (Bare-Metal Fallback)
 

@@ -18,14 +18,26 @@ rejected. The estimator consumes the existing channelized output from either
 CPU or Vulkan. Pilot measurement examines at most 16 consecutive approximately
 0.25 ms blocks per CPI.
 
-The optional frame `atsc_reference` object reports `requested_mode`,
-`effective_mode: raw` or `pilot_projected`, the fallback reason, candidate status, frequency offset,
-coherence, pilot-to-residual ratio and the inclusive input sample positions,
-decimation and channelizer group delay of the measurement. Positions are
-channelizer output provenance: subtract group delay for RF sample time, and
-consult the surrounding frame's capture-position availability and epoch.
-Measurements need all 16 blocks; short CPIs, silence or non-finite input result
-in unavailable metrics. A discontinuity resets the radar and measurement.
+The frame `atsc_reference` JSON object (`src/blah2.cpp`) always reports:
+
+- `requested_mode`: configured lane selector (`automatic`, `raw`, `pilot_aided`,
+  or `atsc_remodulation`).
+- `effective_mode`: actual per-CPI mode (`"raw"`, `"pilot_aided"`, or
+  `"atsc_remodulation"`).
+- `reason`: explicit status or fallback reason (for example
+  `atsc3_reconstruction_not_qualified` on ATSC 3.0 lanes).
+
+When pilot diagnostics run, `atsc_reference` adds `pilot_candidate`,
+`coherence`, and `cfo_hz`. When pilot projection runs, it adds
+`projection_applied`, `heldout_suppression_db`, and `removed_power_fraction`.
+When `atsc_remodulation` or its clutter-reference guard is active, it adds
+`clutter_guard_used_raw` and (when finite) `clutter_guard_delta_ccr_db`.
+Capture-sample provenance (`capture_sample_position_available`, `capture_epoch`,
+`capture_first_input_sample`, `capture_end_input_sample`) and channelizer
+details (`input_processing`) sit alongside `atsc_reference` on the enclosing
+frame. Pilot measurement needs all 16 blocks; short CPIs, silence, or
+non-finite input result in unavailable metrics. A discontinuity resets the
+radar and measurement.
 
 Projection reports its independent held-out suppression and removed-power
 fraction. The physical reference remains untouched. The projected buffer is
@@ -52,89 +64,23 @@ sample stream. Conditioning does not alter recorded IQ. Validate pilot frequency
 and false-candidate behavior on labeled captures, sample provenance across gaps
 and replay, and CPU/Vulkan agreement when qualifying a site.
 
-The CPU microbenchmark can be run without hardware:
+## Implementation and test coverage
 
-```
-c++ -O3 -std=c++17 -Isrc test/benchmark/AtscPilotBenchmark.cpp -o /tmp/atsc-pilot-bench
-/tmp/atsc-pilot-bench
-```
+The earlier standalone offline ATSC exploration scripts and microbenchmarks
+have been retired now that the full ATSC 1.0 reference pipeline is built into
+the core processor on both CPU and Vulkan GPU:
 
-For a completed full-passband BLAH2IQ recording, the bounded offline pilot
-checker reads only the first recording block and measures each standards-
-defined pilot directly in the wideband reference channel. It does not modify
-the recording or claim demodulator lock:
-
-For the next offline gate, `script/analyze-atsc-field-sync-recording.py` reads a
-bounded portion of a completed BLAH2IQ recording, isolates one requested 6 MHz
-lane, acquires the pilot, searches symbol timing and carrier phase, requires the
-complete field-training sequence, and reports held-out equalizer correlation
-and EVM. A pilot or segment score alone never produces `locked: true`.
-
-```
-python3 script/analyze-atsc-pilot-recording.py recording.blah2iq \
-  --reference-channel 1 --lane-rate 6144000 \
-  --frequency 587000000 --frequency 593000000 --frequency 599000000
-```
-
-The direct wideband measurement intentionally avoids allocating a channelized
-lane; the production estimator independently checks the pilot after the live
-channelizer. A tone near the nominal pilot is necessary but not sufficient for
-8-VSB field, timing, equalizer or decision lock.
-
-The separate `script/benchmark-atsc-reference-bound.py` simulates a complex
-Gaussian waveform and reference noise; it is an oracle upper bound, not ATSC
-reconstruction or a throughput benchmark. At 0 dB reference SNR its ideal
-reference has about 3.01 dB greater coherent efficiency than the noisy one.
-
-## Offline reconstruction components
-
-`script/atsc-offline-components.py` contains an independently tested bounded
-windowed-sinc fractional resampler and a supervised complex FIR equalizer.
-The latter requires a known, already aligned training sequence; it is not an
-ATSC field-sync detector. The resampler is generic and does not implement the
-ATSC VSB transmit response. Neither component creates an ATSC reference.
-Training uses at most 65,536 samples and 32 taps. The resampler limits its
-temporary coefficient matrix by chunk size and flags incomplete filter support.
-The nominal 10.7622378 Msymbol/s clock maps exactly to the 6.144 MS/s
-lane grid at the rational ratio 64125/36608; the utility supplies nominal
-positions with a caller-supplied timing offset. It does not estimate timing,
-clock drift, VSB pulse shaping or the necessary anti-alias filter.
-
-The same script compares an externally generated candidate with raw lane IQ.
-Inputs are equally sized, already aligned, one-dimensional complex `.npy`
-arrays. They are memory-mapped and evaluated one block at a time (at most
-4,194,304 samples per block). Supply the original lane sample rate and the
-capture index and stride of its first sample; the tool reports inclusive input
-indices for each block. Candidate confidence is a JSON array with one number
-between zero and one per block; missing or low confidence, or a non-finite or
-zero candidate, selects the raw reference. Confidence is supplied by the
-candidate producer and is not independently validated by this tool.
-
-```
-python3 script/atsc-offline-components.py --raw reference.npy \
-  --candidate reconstructed.npy --surveillance surveillance.npy \
-  --confidence confidence.json --sample-rate 6144000 \
-  --first-input-sample 0 --input-stride 4 --block-samples 262144 \
-  --delay 47 --doppler-hz 42
-```
-
-For each reference, a separate scalar direct-path coefficient is fitted on the
-first half and applied to the second half. The output gives held-out residual
-power and a single complex, normalized CAF cell at the requested delay and
-Doppler. This is not the production multi-tap clutter canceller or a detection
-performance comparison; coefficients fitted on noisy references are biased.
-Choose target and control cells independently of the results, account for
-channelizer group delay and gaps when preparing files, and check sample identity
-and the input rate against the recording metadata. The tool cannot verify that
-the three arrays actually share a clock or sample alignment.
-
-The missing stages for a real prototype are carrier acquisition and tracking
-with unambiguous frequency, joint fractional symbol timing and rate recovery,
-validated ATSC 1.0 field-sync recognition, channel/equalizer acquisition using
-that sync, calibrated symbol-decision confidence (and ideally FEC), and
-standards-correct VSB pulse-shaped remodulation with carrier and receive-channel
-phase restored onto the original lane sample grid. An end-to-end synthetic
-8-VSB transmitter and labeled recordings are needed before the candidate
-confidence or CAF comparisons can be interpreted as ATSC reconstruction.
+- **Pilot projection:** `src/process/conditioning/AtscPilotProjector.h` and GPU
+  resident pilot kernels under `core/`.
+- **Full 8-VSB demodulation, FEC, and remodulation:**
+  `src/process/conditioning/Atsc8VsbCodec.h`,
+  `src/process/conditioning/AtscFullRemodulator.h`,
+  `src/process/conditioning/AtscClutterReferenceGuard.h`, and the Vulkan GPU
+  resident remodulation stages under `core/` (including carrier/timing/field-sync
+  recovery, adaptive equalization, 12-way Viterbi + `RS(207,187)` FEC, pulse-shaped
+  remodulation, causal clutter-reference guarding, optional sync blanking, and
+  whitening).
+- **Automated unit and replay tests:** `test/unit/process/conditioning/TestAtscFullRemodulation.cpp`,
+  `test/unit/process/conditioning/TestAtscRemodReplay.cpp`, and `test/gpu/TestGpuAtscRemodVulkan.cpp`.
 
 ATSC 1.0 pilot and waveform characteristics: [ATSC A/53 Part 2](https://www.atsc.org/wp-content/uploads/2015/03/a_53-Part-2-2011.pdf).

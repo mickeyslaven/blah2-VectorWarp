@@ -3,7 +3,7 @@
 > **Archived — no longer supported:** Raspberry Pi is no longer a supported
 > VectorWarp platform. This guide is retained for historical reference only;
 > see [Install VectorWarp](INSTALL.md) for currently supported Linux
-> (x86-64 / ARM64) and macOS (Apple Silicon / Intel) systems.
+> (x86-64 / ARM64) and macOS (Apple Silicon) systems.
 
 The historical Pi profile was a **Raspberry Pi 4B with 8 GB RAM** running
 **Raspberry Pi OS Lite 64-bit Bookworm**. Use a 32 GB microSD card initially.
@@ -29,11 +29,11 @@ are pending. Pi 5 is future work.
    DHCP address if mDNS is unavailable. For an RSPduo, obtain, install, and
    accept [SDRplay Hardware API 3.15 for Linux ARM64](SDRPLAY_SETUP.md) yourself,
    then choose
-   **Build SDRplay support** in Settings and wait for the local build.
+   **Install SDRplay support** in Settings and wait for the local build.
    VectorWarp does not distribute SDRplay software.
 4. Choose the receiver in Settings and review the neutral 100 MHz frequency and
    zero-valued site placeholders. For an RSPduo, complete the vendor API and
-   **Build SDRplay support** step first. Then select **Save & Restart** to start
+   **Install SDRplay support** step first. Then select **Save & Restart** to start
    processing.
 
 The image profile prepares the tested Pi 4B 8 GB RSPduo geometry: 2 MS/s,
@@ -79,7 +79,7 @@ sudo apt update && sudo apt install vectorwarp
    image is the preferred Pi 4 route; this source path is an advanced alternative.
 2. Install the Linux build prerequisites in the
    [source-install guide](INSTALL.md#1-install-linux-build-dependencies), including
-   Node.js 22 or later at `/usr/bin/node`. For the Vulkan candidate, also install
+   a supported patched Node.js release (`22.23.4+`, `24.22.1+`, or `26.12.1+`) at `/usr/bin/node`. For the Vulkan candidate, also install
    the guide's Vulkan and glslang development packages.
 3. Clone, preflight, build, and install. `--jobs 1` is accepted by
    `build-native.sh` and reduces peak build memory on the Pi; remove it only if
@@ -94,8 +94,8 @@ sudo apt update && sudo apt install vectorwarp
    sudo script/install-native.sh
    ```
 
-   `--backend all` builds Kraken, USRP, and HackRF support plus the local
-   RSPduo source kit. `--gpu auto` is the build default and includes Vulkan
+   `--backend all` builds Kraken, USRP, HackRF, and Network IQ support plus the
+   local RSPduo source kit. `--gpu auto` is the build default and includes Vulkan
    when its dependencies are usable. The installer preserves existing
    `/etc/vectorwarp/config.yml` and does not start VectorWarp.
 4. Check the GPU driver with
@@ -111,7 +111,7 @@ sudo apt update && sudo apt install vectorwarp
    gateway.
 6. For an RSPduo, install and accept SDRplay's vendor Hardware API yourself.
    VectorWarp does not distribute it. In Settings, select **RSPduo**, use
-   **Build SDRplay support**, wait for the local adapter build to complete, then
+   **Install SDRplay support**, wait for the local adapter build to complete, then
    configure the receiver and choose **Save & Restart**. See
    [SDRplay setup](SDRPLAY_SETUP.md) for the vendor/API service details.
 
@@ -134,7 +134,7 @@ workload, not qualification of the current unified artifact or a general
 real-time promise. FFT geometry follows the same processing implementation used
 on other platforms.
 
-Set **Settings → Processing → Acceleration** to **Automatic**. Pi follows the
+Set **Settings → Radar → Processing → Processing hardware** to **Automatic**. Pi follows the
 same runtime capability and correctness checks as other platforms. Geometry and
 actual device features determine supported acceleration; the Pi model or receiver
 name does not select different DSP, detection, temporal integration or tracking.

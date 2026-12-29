@@ -21,8 +21,9 @@ Choose the receiver connected to the radar computer:
 - **KrakenSDR Suite V2** (5 channels)
 - **Dragon Labs CR-8 (8 channels) — experimental support. Please contact the VectorWarp developers if you encounter any issues.**
 - **SDRplay RSPduo**
-- **Ettus USRP B210** (the currently qualified two-input UHD adapter)
+- **Ettus USRP B210** (the currently qualified single-motherboard two-input UHD adapter)
 - **Dual HackRF**
+- **Network IQ** (`gnuradio://`, `pairs://`, or `vwiq://` paired streams, including experimental PlutoSDR support via GNU Radio; see [Network IQ](NETWORK_IQ.md))
 
 VectorWarp uses the detected connection automatically. Receiver-specific host,
 port, serial, antenna, clock, gain, and channel controls remain available in
@@ -92,25 +93,26 @@ and the map.
 Set:
 
 - **CPI:** the processing interval in seconds (`process.data.cpi`, default `0.5`).
-- **Maximum range:** the farthest aircraft range to search.
+- **Maximum one-way range:** the farthest aircraft range to search.
 - **Maximum speed:** the fastest target to include.
-- **Detect radar returns:** enables detections on the range–Doppler display (`process.detection.enable`).
-- **Build persistent tracks:** joins detections across CPIs (`process.tracker.enable`).
 
 VectorWarp calculates the delay and Doppler search limits from the range,
 speed, frequency, and sample rate.
 
 ### 5. Data
 
-Choose whether to enable:
-
-- **ADS-B comparison**
-- **Automatic aircraft IQ clips**
-
-The page shows estimated storage for an hour of manual recording and for each
-automatic aircraft clip.
+Review the read-only storage estimates for an hour of manual recording and for
+each automatic aircraft clip, based on your configured sample rate and active
+channels.
 
 ### 6. Review
+
+Choose which **Automatic features** to enable:
+
+- **Detect radar returns** (`process.detection.enable`)
+- **Build persistent tracks** (`process.tracker.enable`)
+- **Compare ADS-B aircraft** (`truth.adsb.enabled`)
+- **Record eligible aircraft clips** (`capture.aircraft_clips.enabled`)
 
 Confirm that Receiver, Tuning, Sites, Radar, and Data show **Ready**, then
 select **Finish & Start radar**. VectorWarp validates the complete setup,
@@ -152,7 +154,8 @@ Select **SDRplay RSPduo**. If the SDRplay API is missing, the assistant shows
 1. Select **Open receiver software setup**.
 2. Select **Install SDRplay support** to open SDRplay's Hardware API download
    page.
-3. Install the API, then return to VectorWarp and check receiver software again.
+3. Install the API, then return to VectorWarp, open **Receiver software**, and
+   select **Scan for receivers**.
 4. Select **Install SDRplay support** to build and configure the VectorWarp
    RSPduo adapter.
 5. When SDRplay support reports ready, select **Save & Restart**.
@@ -164,11 +167,12 @@ and runtime notes, see [SDRplay setup](SDRPLAY_SETUP.md).
 
 ### Ettus USRP / B210
 
-Install UHD 4.1 or newer, then select **Ettus USRP / UHD**. VectorWarp detects
-local UHD devices and fills the connection when one receiver is found. Device
-address, subdevice (`A:A A:B` or `A:B A:A`), antenna, clock/timing source
-(`internal` or `gpsdo`), gain (`0`–`76` dB per channel), and channel settings
-are under **Settings → Receiver**.
+Install UHD 4.1 or newer, then select **Ettus USRP B210**. Live capture requires
+a single-motherboard Ettus USRP B210 (non-B210 USRP motherboards fail closed at
+startup). VectorWarp detects local UHD devices and fills the connection when one
+receiver is found. Device address, subdevice (`A:A A:B` or `A:B A:A`), antenna,
+clock/timing source (`internal` or `gpsdo`), gain (`0`–`76` dB per channel), and
+channel settings are under **Settings → Receiver**.
 
 ### Dual HackRF
 
@@ -213,6 +217,10 @@ combine before detection:
   the calibrated beam bank. Requires the same confirmed coherent array geometry
   and GPU-resident execution (selecting it in Settings requests `gpu-resident`
   and fails closed if unavailable).
+- **`lcmv_beam_bank`**: adaptive linearly constrained minimum-variance beam bank
+  using the confirmed coherent array geometry. Currently CPU/host-only (not
+  available under `gpu-resident` and not eligible for `manifold_recorder` auto
+  mode).
 
 ### Adaptive bearing (`process.bearing`)
 
@@ -254,10 +262,11 @@ Key platform and architecture properties:
   (`ff_*`), so consumer AMD, Intel, and NVIDIA Vulkan GPUs — both FP32-only and
   FP64 — execute and pass `gpu-resident` qualification parity without requiring
   native double-precision shaders, CUDA, or ROCm.
-- **Linux and macOS (Apple Silicon & Intel):** both Linux and macOS build and
-  package all three Vulkan/MoltenVK modules: portable
-  (`blah2-gpu-vulkan.so`), wideband (`blah2-gpu-wideband-vulkan.so`), and
-  full-GPU resident (`blah2-gpu-resident-vulkan.so`).
+- **Linux and macOS (Apple Silicon):** both Linux (x86-64 / ARM64) and Apple
+  Silicon macOS (ARM64) build and package all three Vulkan/MoltenVK modules:
+  portable (`blah2-gpu-vulkan.so`), wideband (`blah2-gpu-wideband-vulkan.so`),
+  and full-GPU resident (`blah2-gpu-resident-vulkan.so`). Intel Macs are
+  unsupported.
 - **Presentation delay–Doppler maps (ABI24):** in both live operation and
   normal interactive UI file replay, full-GPU coherent and noncoherent runs
   publish bounded GPU-downsampled presentation heatmaps (`<= 100,000` cells,
@@ -280,7 +289,7 @@ to five independent **6.144 MS/s** ATSC 1.0 broadcast lanes simultaneously via
 the GPU wideband channelizer (`decimation = 30,720,000 / 6,144,000 = 5`).
 
 1. **Configure the wideband capture:** in **Settings → Receiver**, select
-   **Ettus USRP / UHD**, set **Sample rate** (`capture.fs`) to `30.72` MS/s
+   **Ettus USRP B210**, set **Sample rate** (`capture.fs`) to `30.72` MS/s
    (`30720000`), choose a **Center frequency** (`capture.fc`) that spans your
    target UHF TV channels within ±15.36 MHz, verify `subdev` (`A:A A:B`), and
    set per-channel gains (`0`–`76` dB).
@@ -308,8 +317,11 @@ the GPU wideband channelizer (`decimation = 30,720,000 / 6,144,000 = 5`).
      and ghosts, decodes 8-VSB + RS(207,187), and reconstructs a clean reference
      on CPU or Vulkan GPU (fails closed to pilot/raw if lock drops). Requires a
      dedicated physical reference and `output_sample_rate_hz >= 6000000` (such
-     as `6.144 MS/s`). Use this on lanes with strong direct-path multipath; use
-     `pilot_aided` on clean line-of-sight lanes or to conserve CPI margin.
+     as `6.144 MS/s`). Includes causal auto clutter-reference guarding
+     (`atsc_remod_clutter_reference: auto` / `remodulated` / `raw`) plus
+     optional sync blanking (`atsc_remod_blank_syncs`) and whitening
+     (`atsc_remod_whiten`). Use this on lanes with strong direct-path multipath;
+     use `pilot_aided` on clean line-of-sight lanes or to conserve CPI margin.
    - `raw`: leaves the channelized physical reference unmodified.
 5. **Check the preview and CPI budget:** each lane card displays its live
    channelizer preview (`Extract <low>–<high> MHz from <capture> · decimation N · M FIR taps · X kHz transition on each side`)
@@ -476,17 +488,41 @@ filter** (`process.tracker.initiate.stationary_clutter`), VectorWarp learns a
 radar-only occupancy map of recurring clutter cells without adding a global
 zero-Doppler detector notch:
 
-- **`enable`** (default `false` in the base config template; enabled at `60`
-  CPIs in GPU-resident profiles — see [GPU acceleration](GPU_ACCELERATION.md)):
-  requires `process.tracker.enable: true`.
-- **`persistence_cpis`** (`2`–`65535`, template default `12`; `60` = 30 s at
-  0.5 s CPI): repeated observations required before a cell blocks new track
+- **`enable`** (default `false` across all profiles, including `gpu-resident` —
+  see [GPU acceleration](GPU_ACCELERATION.md)): requires
+  `process.tracker.enable: true`.
+- **`persistence_cpis`** (`2`–`65535`, template default `12`; e.g., `60` = 30 s
+  at 0.5 s CPI): repeated observations required before a cell blocks new track
   births and conservatively quarantines/retires stationary tracks. Established
   moving tracks associate before this gate and continue through learned cells
   normally; raw CFAR detections are unaffected.
 - **`max_doppler_hz`** (`0`–`10000`, default `0`): maximum absolute Doppler
   band learned as stationary clutter. `0` covers the full configured Doppler
   span.
+
+### Advanced clutter, waveform conditioning, and coherent combining
+
+Additional opt-in DSP options are available under **Settings → Radar** and
+**Settings → Experimental** (all disabled by default unless noted):
+
+- **Sliding ECA (`process.clutter.sliding_eca`):** updates clutter weights in
+  overlapping temporal sub-windows within each CPI (`enable`, `min_lag`,
+  `max_lag`, `window_ms`, `step_ms`, `diagonal_loading`) on CPU and Vulkan
+  GPU-resident lanes to track time-varying clutter. Requires a dedicated
+  reference channel (not `array_eigenbeam`).
+- **Sparse ECA-CD (`process.clutter.sparse_eca_cd`):** sparse coordinate-descent
+  delay/Doppler clutter cancellation on CPU and Vulkan GPU-resident lanes.
+- **OFDM reference conditioning (`process.clutter.ofdm_reference`):**
+  modulation-agnostic OFDM reference conditioning (`enable`,
+  `occupied_bandwidth_hz`, `block_fft_size`, `reciprocal_regularization`,
+  `max_spectral_boost_db`, `local_median_bandwidth_hz`,
+  `equalize_reference_for_eca`, `min_multipath_delay_bins`,
+  `max_multipath_delay_bins`, `eca_deconv_regularization`) for wideband OFDM
+  illuminators on CPU and Vulkan GPU-resident lanes.
+- **Multi-channel coherent combining (`process.multi_illuminator.multi_channel_coherent`):**
+  experimental coherent phase combining across co-located illuminator lanes / RF
+  carriers sharing one capture clock (distinct from receiver array-element
+  combining under `process.surveillance_fusion`).
 
 ### Advanced / Experimental: Doppler-ridge birth filter (`doppler_ridge_clutter`)
 
@@ -536,7 +572,13 @@ http://receiver/tar1090
 VectorWarp reads the server's aircraft data and keeps the winning source on
 each aircraft record. The **Diagnostics → Health** view and ADS-B status report
 update age, request time, failures, contribution counts, and which source
-supplied each position. On macOS, local discovery also checks Homebrew and
+supplied each position. Opt-in FAA NACp truth-uncertainty evaluation
+(`truth.adsb.uncertainty_association.enable: true`, disabled by default) accounts
+for navigation accuracy categories on `ADSB_DIRECT`/`ADSR` records (not MLAT or
+TIS-B), and **Settings → Aircraft** can optionally enable **Planespotters.net**
+aircraft thumbnails in the Map Aircraft drawer
+(`truth.adsb.aircraft_photo_provider: planespotters`). On macOS, local discovery
+also checks Homebrew and
 `~/Library/Application Support/VectorWarp/adsb/<decoder>/aircraft.json` paths
 (see [macOS local ADS-B feeds](MACOS.md#local-ads-b-feeds)).
 
@@ -616,10 +658,22 @@ illuminators) can be paired into one unified read-only portal:
    saving the registry (`nodes.json`, mode `0600`).
 3. Open **Map** (`/display/locations`), which defaults to **`Fusion / All`**
    across all federated nodes and enabled channels — combining sites, bistatic
-   track ellipses, detections, independent fused radar positions, live aircraft
-   associations, and merged 24-hour coverage. **System** (`/controller`) shows
-   combined fleet health with per-node provenance, and the channel selector lets
-   you inspect any remote node's individual lanes.
+   track ellipses, detections, independent fused radar positions (coherent
+   multi-site fusion, cooperative track/detection fusion, 2-site altitude
+   envelopes, 4+ site S-D branch resolution, horizontal clutter quarantine, and
+   suspicious-track ledger), live aircraft associations, and merged 24-hour
+   coverage. **System** (`/controller`) shows combined fleet health with
+   per-node provenance, and the channel selector lets you inspect any remote
+   node's individual lanes.
+
+### Track forwarding and OPRS evaluation events
+
+- **TCP track forwarding (`network.tracker_forward`):** under **Settings →
+  Connectivity**, optionally forwards radar tracks over TCP (`enabled`, `host`,
+  `port`, `annotate_adsb`, `unassisted`) to external consumers.
+- **OPRS evaluation events (`BLAH2_OPRS_EVENTS_PATH`):** when set, emits
+  structured radar evaluation events compatible with the `oprs/` scorecard
+  tooling.
 
 Federation is strictly read-only: remote settings, capture control, replay, and
 deletion stay local to each node. For coordinator-only portals
@@ -720,5 +774,10 @@ For source installation, see [Install VectorWarp](INSTALL.md).
 ## Report a problem
 
 Open **Settings**, select **Report an issue**, describe what happened in the
-comments box, and create the diagnostic report. Attach that report to a
+comments box, and choose **Send report**. VectorWarp builds a structured,
+sanitized diagnostic JSON payload (software/OS/receiver/GPU/error metadata —
+explicitly excluding full configuration, raw logs, coordinates, serial numbers,
+IP addresses, callsigns, and IQ data), lets you inspect it with **View report**
+or **Copy report**, and submits it directly to the VectorWarp report relay
+(returning an opaque Report ID). You can also open a manual
 [GitHub issue](https://github.com/mickeyslaven/blah2-VectorWarp/issues).

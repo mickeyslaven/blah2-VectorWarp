@@ -16,7 +16,7 @@ accepted. Public addresses, DNS names and scoped IPv6 addresses (such as
 node's private IPv4 address. The browser's channel selector then lists every discovered
 channel with its node name; System shows the combined local fleet.
 
-The coordinator stores the discovered registry outside the application tree
+The coordinator stores the discovered registry (up to 16 nodes) outside the application tree
 with mode `0600`. `VECTORWARP_NODE_REGISTRY` may override that location for
 packaging or managed installations. macOS uses
 `~/Library/Application Support/VectorWarp/nodes.json`; ordinary Linux users use
@@ -65,8 +65,15 @@ The compact association-basis response retains per-channel coverage, exposure,
 policy identity and operational-window scalars, plus one node-wide interval union
 for exact cross-node measured coverage. The shared interval owner performs both
 unions without rounding, sampling or adding percentages. Full local responses
-retain all per-channel bases. Compact reads still have a 1-MiB limit and six-second
-deadline; oversized, unavailable or incomplete evidence never becomes known zero.
+retain all per-channel bases. Proxied federation reads enforce endpoint-specific
+deadlines and response caps: coordinator statistics-summary reads use a
+six-second deadline with `8 MiB` for compact association-basis reads and `4 MiB`
+for pass histories; general proxied JSON reads (`/api/federation/nodes/:id/...`)
+use a five-second deadline and a `16 MiB` cap (`128 KiB` for
+`/api/config/migrations`, `60 s` / `64 MiB` for recording streams); and
+cooperative polling reads use `900–1500 ms` deadlines with a `2 MiB` default cap
+(`512 KiB` for summaries and live associations). Oversized, unavailable or
+incomplete evidence never becomes known zero.
 
 The browser talks only to the coordinator API. The proxy accepts GET requests
 for a fixed list of read endpoints, does not follow redirects, and limits
@@ -89,3 +96,21 @@ available. Aggregate views do not request unsupported layers. Older nodes that
 pre-date this endpoint remain usable through conservative endpoint probing;
 failure stays isolated to that node. Receiver type, channel count, sample rate
 and center frequency are descriptive metadata, never feature switches.
+
+Coordinators expose aggregated read-only federation views across registered
+nodes, including:
+
+- `GET /api/federation/statistics-summary` — merged pass yields and 24-hour
+  coverage summaries with exact interval-union deduplication.
+- `GET /api/federation/cooperative` — `CooperativeDetectionTracker` snapshots
+  tracking multi-node bistatic delay/Doppler coincidences
+  (`COOPERATIVE_ACTIVE`, `COOPERATIVE_COASTING`, `COOPERATIVE_CANDIDATE`).
+- `GET /api/federation/coherent-multisite` — coherent multi-site fusion outputs.
+- `GET /api/federation/geographic-fusion` — bistatic geographic fusion across
+  distinct transmitter sites observed by co-located receivers (enforcing a
+  5-metre maximum co-location radius from the coordinator receiver and rejecting
+  distinct receiver sites as `distinct-receiver-geographic-solver-not-qualified`),
+  including 2-site altitude envelopes, 4+ site S-D branch resolution, and
+  horizontal clutter quarantine via `MultiIlluminatorTrackFuser`.
+- `GET /api/suspicious-track-ledger` — separate diagnostics endpoint serving
+  `SuspiciousTrackLedger` records.

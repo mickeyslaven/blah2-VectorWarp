@@ -253,7 +253,10 @@ framing validation and is explicitly reported as non-exact.
 
 ## Immutable native-plan and recorded golden parity
 
-`RadarPlan` serializes all 34 resolved detector/tracker policy fields once, in
+`RadarPlan` serializes its resolved detector/tracker policy fields (42 base JSON
+key-value fields / 41 unique keys, expanding to 48 when coherent integration is
+enabled and up to 71 when causal continuation v2, dyadic expiry observation,
+and GPU reduction are also active) once, in
 fixed order with locale-independent round-trip numbers. The existing offline
 observer emits this string as `resolved_product_plan`; live publication and
 numerical policy are unchanged. CPU/portable/resident receipts require matching
@@ -419,10 +422,10 @@ is null and `releaseQualified` is false. Native tentative identities are not
 published. An unmatched ACTIVE first-publication is not native birth and is
 **not an adjudicated false track**; `falseTracks` stays null. No whole-pass
 efficacy, false-track bound, untouched holdout, calibrated acquisition or policy
-winner is manufactured from short historical clips or unit fixtures. The
-November 19 readiness inventory still needs exact admitted candidate runs,
+winner is manufactured from short historical clips or unit fixtures. Any
+policy-selection decision requires exact admitted candidate runs,
 qualified timing/whole-pass labels, negative exposure and an independent
-holdout exposure audit before a selection decision.
+holdout exposure audit.
 
 ## Bounded immutable-clutter checkpoint qualification
 

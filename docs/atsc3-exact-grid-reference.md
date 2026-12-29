@@ -1,6 +1,19 @@
-# ATSC 3.0 exact-grid reference reconstructor
+# ATSC 3.0 exact-grid reference reconstructor (retired research record)
 
-`Atsc3ExactGridReferenceReconstructor` accepts complex samples already on the
+> **Retired / historical research record:** Every offline ATSC 3.0 exact-grid
+> reconstruction class, table generator, and evaluation script described below
+> (`Atsc3ExactGridReferenceReconstructor`, `Atsc3PilotGridProjector`,
+> `import-atsc3-nuc-tables.py`, `Atsc3NucTables.generated.h`,
+> `atsc3-reciprocal-reference.py`, `atsc3-symbol-native-radar.py`, and their
+> unit tests) was removed from the repository after failing to beat the raw
+> physical reference control on independent recordings. Live ATSC 3.0 lanes
+> select raw IQ (`effective_mode: raw`, `reason: atsc3_reconstruction_not_qualified`).
+> For modulation-agnostic OFDM reference conditioning on CPU or Vulkan GPU, see
+> the live opt-in `process.clutter.ofdm_reference` stage
+> (`src/process/conditioning/OfdmReferenceConditioner.h` and
+> `core/GpuOfdmReference.private.h`).
+
+`Atsc3ExactGridReferenceReconstructor` accepted complex samples already on the
 exact 6.912 MS/s grid plus a waveform profile produced by a successful ATSC
 A/322 bootstrap/L1/PLP decoder. The profile must enumerate every FFT bin for
 every symbol, including the known pilot values, PLP data cells and null cells.
@@ -36,12 +49,13 @@ them cryptographically to the input samples. The hash is format-checked, not
 computed or verified. This remains an offline experiment, not a validated
 complete receiver or a live reference source.
 
-The official A/322:2024-09 Annex C NUC position vectors can be extracted from
-the exact pinned PDF with `python3 script/import-atsc3-nuc-tables.py A322.pdf
-vectors.json`. The extractor checks the document digest, all row counts and
-indices, and the examples in sections 6.3.4.2.1 and 6.3.4.3.1. It can generate
-`Atsc3NucTables.generated.h`, including bounded 64K 9/15 LDPC
-and group-permutation tables, with `--cpp-header PATH`. Vectors alone do not
+In the retired prototype, the official A/322:2024-09 Annex C NUC position
+vectors were extracted from the pinned PDF using the former
+`import-atsc3-nuc-tables.py` helper (now removed from the repository), which
+checked the document digest, all row counts and indices, and the examples in
+sections 6.3.4.2.1 and 6.3.4.3.1, and generated the former
+`Atsc3NucTables.generated.h` header including bounded 64K 9/15 LDPC and
+group-permutation tables. Vectors alone do not
 establish the PLP code rate, carrier allocation, bit labels or profile validity.
 
 Offline acquisition tools support the bounded profile-50 first preamble and
@@ -181,7 +195,8 @@ raw until a prospective independent frame clears coverage, target preservation,
 background, maximum-cell and native cadence gates.
 
 The public `automatic` mode exposes that decision directly in live frame
-telemetry as `effective_mode: raw` and `reason: raw_control_not_beaten`. It does
+telemetry as `effective_mode: raw` and
+`reason: atsc3_reconstruction_not_qualified`. It does
 not repeat rejected decoding work in the CPI hot path, and it cannot silently
 promote a candidate merely because decoding locked.
 
@@ -272,10 +287,10 @@ watermark.  The probe now fails closed as `host_subtraction_degenerate`; a
 standards-derived host-only first-preamble reconstruction is required before
 TxID/SFN separation can be evaluated honestly.
 
-The final full reports are
-`/private/tmp/vw-atsc3-frame1-ofdm-followups-reviewed-full.json` and
-`/private/tmp/vw-atsc3-fresh-ofdm-followups-reviewed-full.json`; they bind every
-input and the implementation by SHA-256.  All three
-methods remain rejected for live use: slow-target preservation rejects sliding
-ECA, real data gives no material clock-state gain, and the multi-cluster win is
-not repeated.
+The archived offline follow-up reports bound every input and the retired
+implementation by SHA-256. All three
+methods remain rejected for live use: slow-target preservation rejects the
+offline ATSC 3.0 sliding-ECA probe (note that VectorWarp separately offers an
+opt-in, disabled-by-default `process.clutter.sliding_eca` stage for general
+time-varying clutter), real data gave no material clock-state gain, and the
+multi-cluster win was not repeated.

@@ -27,9 +27,9 @@ same illuminator.
 | Illuminator | Current backend | Maturity | Live selectable |
 |---|---|---:|---:|
 | Any / custom | Raw coherent IQ | Stable | Yes |
-| FM | Demodulation-derived quality filtering; full modulation-aware regeneration next | Experimental | No |
-| ATSC 1.0 8-VSB | Live `pilot_aided` (default under `automatic`) and full 8-VSB `atsc_remodulation` (`atsc_remod`, `output_sample_rate_hz >= 6 MHz`) on CPU and Vulkan GPU; offline two-reference bank qualifier remains a separate study | Live supported | Yes |
-| ATSC 3.0 OFDM | Bootstrap/L1 and bounded 9/15 PLP decoding; whole-PLP fail-closed because real PLP1 recovery is incomplete and slower than its frame cadence | Experimental rejected | No |
+| FM | Opt-in reference quality filtering (`experimental_fm_reference_quality_filter`) on channelized FM lanes; full modulation-aware regeneration not implemented | Experimental | Yes (opt-in) |
+| ATSC 1.0 8-VSB | Live `pilot_aided` (default under `automatic`) and full 8-VSB `atsc_remodulation` (`atsc_remod`, `output_sample_rate_hz >= 6 MHz`, with `AtscClutterReferenceGuard`, optional sync blanking, and whitening) on CPU and Vulkan GPU | Live supported | Yes |
+| ATSC 3.0 / wideband OFDM | Standards-specific ATSC 3.0 bootstrap/L1/PLP decoding was removed after losing to raw control (`effective_mode: raw`, `reason: atsc3_reconstruction_not_qualified`); opt-in modulation-agnostic OFDM reference conditioning (`process.clutter.ofdm_reference`) is live-available on CPU and Vulkan GPU | ATSC 3.0 synthesis rejected; OFDM conditioning opt-in | Raw (ATSC 3.0 mode) / Yes (opt-in OFDM conditioning) |
 | DAB | OFDM null-symbol/PRS timing and decision-directed regeneration | Experimental, not implemented | No |
 | DRM | OFDM reference-cell reconstruction | Experimental, not implemented | No |
 | DVB-T/T2 | OFDM pilot/TPS-assisted reconstruction | Experimental, not implemented | No |
@@ -40,62 +40,48 @@ same illuminator.
 live radar. A backend becomes selectable only after synthetic standards vectors,
 redistributable oracle comparison, real recorded IQ, identical held-out CAF and
 clutter scoring, discontinuity/fallback tests, cadence benchmarks, and CPU/GPU
-equivalence where applicable. The node capability endpoint publishes this
-maturity explicitly so federated portals never infer support from receiver type.
+equivalence where applicable. `GET /api/federation/capabilities` publishes a
+receiver-neutral `processing.reference_reconstruction` summary (note that its
+static schema currently still advertises conservative `atsc_reference_modes:
+["automatic", "raw"]` and `atsc_8vsb.live_selectable: false`, whereas runtime
+lane admission in `api/config-manager.js` and the native processor accepts live
+`pilot_aided` and `atsc_remodulation` on dedicated ATSC 1.0 lanes).
 
-ATSC 3.0 startup acquisition may cache a stable FFT/guard/L1 profile and avoid
+Any future ATSC 3.0 startup acquisition may cache a stable FFT/guard/L1 profile and avoid
 repeating a blind search in the CPI hot path. It cannot cache the transmitted
-payload: exact-grid OFDM symbol decisions and remodulation remain live work.
-The runtime must cheaply monitor bootstrap/profile continuity and fall back to
-raw immediately if the broadcaster changes parameters or lock is lost.
+payload: exact-grid OFDM symbol decisions and remodulation would remain live work,
+monitoring bootstrap/profile continuity and falling back to raw immediately if
+the broadcaster changes parameters or lock is lost.
 
 ATSC's detailed implementation and acceptance contract is documented in
-`atsc-reference-reconstruction-design.md`. Other digital standards should use
+[atsc-reference-reconstruction-design.md](atsc-reference-reconstruction-design.md). Other digital standards should use
 the same carrier/timing/equalizer/remodulator interface and confidence policy;
 only their standards-specific synchronization and symbol regeneration differ.
 
-## ATSC 1.0 equal-coefficient bank gate
+## Historical study: ATSC 1.0 equal-coefficient bank gate (retired)
 
-The experimental ATSC 1.0 path does not replace the raw reference. Its tested
-candidate topology is a two-input canceller with 1,261 raw-reference
+> **Historical record:** The offline two-reference bank prototype described
+> below (`Atsc1ReferenceBankQualifier`, `Atsc1ReferenceBankProducer`, and
+> `Atsc1StartupAcquirer::acquireWideband`) was retired and removed from the
+> repository after being superseded by live CPU and Vulkan GPU
+> `AtscPilotProjector`, `AtscFullRemodulator`, and `AtscClutterReferenceGuard`.
+
+The earlier experimental ATSC 1.0 study did not replace the raw reference. Its tested
+candidate topology was a two-input canceller with 1,261 raw-reference
 coefficients and 32 exact-grid reconstructed-reference coefficients, compared
-against a 1,293-coefficient raw-only control. `Atsc1ReferenceBankQualifier`
-enforces that equality, requires reconstruction confidence and continuous
-sample provenance, and scores the two residuals only on samples excluded from
-coefficient fitting. A win must persist across consecutive blocks; every
+against a 1,293-coefficient raw-only control. The retired qualifier enforced
+that equality, required reconstruction confidence and continuous sample
+provenance, and scored the two residuals only on samples excluded from
+coefficient fitting. A win had to persist across consecutive blocks; every
 geometry, provenance, finite-value, confidence, or held-out-score failure
-returns the raw-control residual byte-for-byte.
+returned the raw-control residual byte-for-byte.
 
-`Atsc1ReferenceBankProducer` now supplies the offline two-reference Wiener
-candidate. It uses the same zero-loading solver policy for the raw control and
-candidate, explicit signed delay origins for both branches, circular CPI
-correlation matching the production Wiener convention, and the production
-zero-padded linear FIR output convention.
-Its output is structurally bound to the exact reconstruction object, sample
-interval, tap budget, delay origins and loading policy consumed by the
-qualifier. A direct dense-design oracle covers negative delay origins.
-
-The producer is not qualified for live cadence. An earlier 3.072-million-sample
-(500 ms at 6.144 MS/s) prototype measured 0.89--0.92 seconds per lane after its
-initial cubic solver was replaced by bounded preconditioned CG. That timing
-predates the final signed-origin, zero-padded linear-FIR correction and must not
-be attributed to the current checkpoint. No configuration option enables it.
-
-Startup acquisition must use the coherent wideband reference before ordinary
-lane channelization. `Atsc1StartupAcquirer::acquireWideband` mixes the requested
-lane, applies a 257-tap Kaiser 6 MHz isolation filter, validates pilot, segment
-and field sync plus a bounded equalizer model-selection score, and returns cached
-timing/carrier/equalizer state mapped to the production lane rate. Feeding the
-ordinary 6.144 MS/s radar lane is intentionally not accepted when that lane no
-longer retains enough acquisition quality; the Python oracle rejects the same
-lane files. Two independent real wideband recordings locked on both tested
-509 and 527 MHz references without relaxed gates. Those recordings establish
-repeatable acquisition; the equalizer score itself is not an independent test
-because it also selects tap count and decision delay.
-
-The cache does **not** freeze payload symbols. ATSC payload decisions change
-every CPI. While live dedicated ATSC 1.0 lanes support `pilot_aided` and full
-8-VSB `atsc_remodulation` (`atsc_remod`, `output_sample_rate_hz >= 6 MHz`) on
-CPU and Vulkan GPU, the separate two-reference `Atsc1ReferenceBankProducer`
-equal-coefficient study above remains offline-only and is not enabled by live
-configuration.
+The retired two-reference Wiener producer used the same zero-loading solver
+policy for the raw control and candidate, explicit signed delay origins for
+both branches, circular CPI correlation matching the production Wiener
+convention, and the production zero-padded linear FIR output convention. It was
+never qualified for live cadence (an earlier 3.072-million-sample prototype
+measured 0.89–0.92 seconds per lane), and no configuration option enables it.
+For live dedicated ATSC 1.0 lanes today, use `pilot_aided` or full 8-VSB
+`atsc_remodulation` (`atsc_remod`, `output_sample_rate_hz >= 6 MHz`) on CPU or
+Vulkan GPU.
