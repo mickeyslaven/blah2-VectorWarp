@@ -4,7 +4,8 @@ For macOS, see [macOS installation and GPU setup](MACOS.md). The driver-install
 instructions below describe Linux. All three Vulkan/MoltenVK GPU modules —
 portable (`blah2-gpu-vulkan.so`), wideband (`blah2-gpu-wideband-vulkan.so`), and
 full-GPU resident (`blah2-gpu-resident-vulkan.so`) — are built and packaged on
-both Linux and macOS (Apple Silicon and Intel via MoltenVK); execution depends
+both Linux and Apple Silicon macOS (ARM64 via MoltenVK; Intel Macs are
+unsupported); execution depends
 on the installed module, device capabilities and numerical qualification, never
 the receiver name. For wide GPU support, the unified GPU-resident backend uses
 FP32 plus 48-bit float-float emulated precision (`ff_*`) with zero
@@ -94,7 +95,10 @@ execution/product/oracle/check evidence in
 Both `fp32` and `fp64` receipts cover portable, wideband, and `gpu-resident`
 pipelines across FP32-only and FP64 Vulkan device classes (the resident backend
 uses FP32 + 48-bit float-float emulated precision with zero `shaderFloat64`
-requirement). Receiver identities reuse the common baseline;
+requirement); in `test/gpu/unified_qualification_requirements.json`, `fp64`
+currently schedules all 10 supplemental scenarios while `fp32` schedules the 3
+FP32-targeted scenarios (`power-tbd-8-single`, `power-tbd-8-multilane`, and
+`failure-injection-portable`). Receiver identities reuse the common baseline;
 this contract does not introduce receiver- or OS-specific processing pipelines.
 
 `unified_physical_corpus.py` is the trusted supplemental producer. Inspect its
@@ -220,7 +224,7 @@ that exact SHA's trusted dispatch; after qualification, rerun the receipt gate
 if it previously failed for absent evidence. This is source/artifact-bound
 qualification of the tested Linux artifact, not a claim that every separately
 rebuilt distribution package or physical GPU has been qualified. Hosted macOS
-jobs check loader/runtime behavior on both architectures, including the
+jobs check loader/runtime behavior on Apple Silicon (`arm64`), including the
 standalone package with Homebrew hidden; they do not establish these physical
 GPU results. Source-only harness unit tests establish neither physical parity
 nor eligibility to start the candidate's bounded live acceptance. That acceptance follows
@@ -240,9 +244,9 @@ Per-lane `executedBackend` identifies that work independently of the selected
 backend; cleared or stale frame receipts never establish execution.
 
 The delay–Doppler processor can use a Vulkan GPU with wide GPU support across
-AMD, Intel, and NVIDIA Vulkan drivers (and MoltenVK on Apple Silicon and Intel
-macOS for portable/wideband stages); it does not require CUDA, ROCm, or
-`shaderFloat64`.
+AMD, Intel, and NVIDIA Vulkan drivers (and MoltenVK on Apple Silicon macOS
+across portable, wideband, and resident stages); it does not require CUDA, ROCm,
+or `shaderFloat64`.
 In the portable `auto`/`gpu` routes, capture, reference synthesis, the FP64 clutter
 coefficient solves and linear baseline, detection and tracking remain on the CPU.
 In the unified GPU-resident backend (`gpu-resident` or live canonical `auto`),
@@ -268,21 +272,23 @@ choose a separate detector, temporal integrator or tracker. See the archived
 
 ## Selection
 
-Settings → Processing → Acceleration provides:
+**Settings → Radar → Processing → Processing hardware** provides:
 
-- **Automatic** (default): check GPU accuracy before selecting it. Delay–Doppler
+- **Automatic** (`auto`, default): check GPU accuracy before selecting it. Delay–Doppler
   qualification takes three frames; GPU clutter adds five combined-stage checks.
   These pre-capture qualification frames use CPU results. Correctness-qualified
   GPU stages remain selected even when their measured latency exceeds the CPU
   baseline. CPU/GPU timings are diagnostics, not an admission veto. Unavailable,
   unqualified or failed GPU work falls back to CPU; hard runtime-health guards
   remain enforced.
-- **CPU**: do not open a GPU device.
-- **GPU**: use the GPU after accuracy checks, even if the CPU is faster. Reported
+- **CPU** (`cpu`): do not open a GPU device.
+- **GPU** (`gpu`): use the portable GPU worker after accuracy checks, even if the CPU is faster. Reported
   initialization, capacity, invalid-output and device errors still fall back to CPU.
+- **GPU resident** (`gpu-resident`): request the full-GPU resident pipeline
+  (described below).
 
 The file setting is `process.performance.acceleration`: `auto`, `cpu`, `gpu`, or
-`gpu-resident`. The first three modes retain the behavior described above.
+`gpu-resident`.
 
 For live canonical and multi-lane AUTO, resident GPU probing (across both
 FP32-only and FP64 Vulkan GPUs) never pins the portable GPU selector.
@@ -338,12 +344,13 @@ The optional physical fixture can exercise high-rate non-folded processing with
 VW_CHANNELS=2 VW_LANES=2 VW_FRAMES=3 VW_SAMPLES=4096 VW_RASTER_HZ=100000
 testGpuWidebandPhysical`; it compares both lane rates with independent CPU output.
 
-`gpu-resident` requests the packaged resident pipeline (currently packaged for
-Linux) for full-GPU coherent (`phase_coherent: true`) and noncoherent
+`gpu-resident` requests the packaged resident pipeline (built and packaged on
+both Linux and Apple Silicon macOS) for full-GPU coherent (`phase_coherent: true`) and noncoherent
 (`phase_coherent: false`) canonical processing: reference/ATSC remodulation,
-spectrum, clutter cancellation, CAF, fusion, TBD, CFAR, tracker, and bounded
-GPU-downsampled presentation delay–Doppler maps in live and interactive
-file-replay canonical mode. It uses
+spectrum, clutter cancellation (Wiener-Hopf ECA, opt-in Sliding ECA, opt-in
+Sparse ECA-CD, and opt-in OFDM reference conditioning), CAF, fusion, TBD, CFAR,
+tracker, and bounded GPU-downsampled presentation delay–Doppler maps in live and
+interactive file-replay canonical mode. It uses
 FP32 + 48-bit float-float emulated precision (`ff_*`) with zero `shaderFloat64`
 requirement, so both FP32-only and FP64 Vulkan GPUs execute and qualify when
 clutter cancellation and a valid array or dedicated-reference input topology
@@ -409,7 +416,9 @@ identical beam weights, alongside causal GPU-resident ATSC
 remodulation auto clutter-reference guarding (`atsc_remod_clutter_reference: auto`,
 `atscFlags` bit 8 and bounded 16-byte `Section::metrics` trailer reporting
 per-CPI raw selection and shadow-probe delta-CCR), OFDM reference
-conditioning, Sparse ECA-CD, ATSC remodulation whitening/sync-blanking/raw-clutter
+conditioning (`core/GpuOfdmReference.private.h`), Sliding ECA
+(`core/GpuSlidingEca.private.h`), Sparse ECA-CD
+(`core/GpuSparseEcaCd.private.h`), ATSC remodulation whitening/sync-blanking/raw-clutter
 options, and opt-in compact shared-source output (`omitDisplay`/`realOnlyFused`)
 while retaining bounded GPU-downsampled presentation delay–Doppler maps
 (`Section::presentationMap`, `<= 100,000` cells, `<= 400 KB`, exact
@@ -437,12 +446,15 @@ Vulkan. They do not qualify hardware cadence or false-track rates. Temporal
 settings still require positive/negative whole-pass replay qualification of
 latency, continuity, fragmentation and false tracks; ADS-B is evaluation only.
 
-The compatibility default is `hypothesis_bank`. Select `adaptive_gate` under
-`process.tracker.initiate.acceleration_model`; the host and resident trackers
-share these initiation semantics.
+Under the default `balanced` tracker profile, `process.tracker.initiate.acceleration_model`
+resolves to `adaptive_gate` (`conservative` and `permissive` profiles select
+`hypothesis_bank`, or either model can be set explicitly); the host and resident
+trackers share these initiation semantics.
 
-GPU-resident tracking defaults to a persistent clutter map that protects tracker
-capacity without adding a global zero-Doppler detector notch:
+GPU-resident and host tracking also support an opt-in persistent clutter map
+(`enable: false` by default across all modes; template `persistence_cpis: 12`)
+that protects tracker capacity without adding a global zero-Doppler detector
+notch when enabled:
 
 ```yaml
 process:
@@ -453,8 +465,8 @@ process:
         persistence_cpis: 60
 ```
 
-The default is 60 CPIs (30 seconds at a 500 ms CPI) across the configured
-ambiguity Doppler span. Each detection strengthens only its delay-Doppler cell
+For example, `persistence_cpis: 60` corresponds to 30 seconds at a 500 ms CPI
+(template default is `12` CPIs) across the configured ambiguity Doppler span. Each detection strengthens only its delay-Doppler cell
 and the immediately adjacent Doppler rows. Evidence leaks by one observation
 for every four missed CPIs, so intermittent recurring returns accumulate while
 isolated crossings expire. This learns narrow persistent ridges despite row
@@ -518,8 +530,8 @@ its beam-corrected PFA so enabling weak-target search cannot simply replace the
 known detector. Each motion bank uses its exact Gamma-distribution cell-averaging
 CFAR threshold and an additional correction for the enabled time/motion trials.
 Only qualified candidates are then revisited
-against the five current complex per-channel maps with a four-times-finer
-coherent beam bank, so full-resolution spatial refinement does not multiply the
+against the active complex per-channel maps (2–5 on KrakenSDR, 2–8 on
+experimental CR-8) with a four-times-finer coherent beam bank, so full-resolution spatial refinement does not multiply the
 whole-map workload.
 
 The delay-Doppler display remains a clean current-CPI ambiguity map: live
@@ -569,7 +581,8 @@ and CPU fallback remain in force in those portable modes; GPU double-precision
 shaders are not required for them. The resident route performs its
 high-precision clutter baseline and coefficient solves on the GPU using FP32 +
 48-bit float-float emulated precision (`ff_*`) with zero `shaderFloat64`
-requirement. Failure follows the strict
+requirement, including Wiener-Hopf ECA as well as opt-in GPU-resident Sliding
+ECA, Sparse ECA-CD, and OFDM reference conditioning. Failure follows the strict
 single-lane or explicitly reported CPU-equivalent multi-lane policy above.
 
 The reference transform and matrix factorization are reused across channel
@@ -632,7 +645,8 @@ The command checks the actual device ownership, asks for confirmation, and
 preserves existing groups. It works on supported Linux desktop and workstation
 GPUs.
 Unexpected ownership or restrictive permissions require local review; it does
-not change ACLs or SELinux policy. Then use **Apply & Restart** in Settings.
+not change ACLs or SELinux policy. Then use **Save & Restart** (or **Apply &
+Restart** when receiver changes are pending) in Settings.
 Group access alone does not establish a working driver or numerical
 qualification. A missing module, driver or usable GPU leaves automatic selection
 on CPU.
@@ -700,9 +714,9 @@ blocked. The binding is checked before and after installing that guard and does
 not change the numerical or module ABI. The GPU-free `gpuWorkerLifetime` test
 checks both orphan races; `gpuWorkerPidNamespace` exercises a real PID-1 parent
 when the host permits nested PID namespaces (otherwise reports an explicit skip).
-The processor does not repeatedly restart a failed worker. Use **Apply &
-Restart** in Settings or `vectorwarp restart` (version 0.1.7 or newer) for a
-fresh GPU attempt; merely reopening the web page does not restart processing.
+The processor does not repeatedly restart a failed worker. Use **Save &
+Restart** (or **Apply & Restart** when receiver changes are pending) in Settings
+or `vectorwarp restart` (version 0.1.7 or newer) for a fresh GPU attempt; merely reopening the web page does not restart processing.
 
 This isolates user-space driver faults. It cannot reset a broken kernel driver
 or recover a host-wide GPU/kernel failure. CPU mode does not start the worker.

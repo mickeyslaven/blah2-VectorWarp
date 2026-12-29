@@ -133,7 +133,7 @@ artifact. It does not create a GitHub Release or claim hardware verification.
 
 The image boots the API only; radar remains stopped until the operator reviews
 Settings and chooses **Save & Restart**. For RSPduo, the operator must install
-and accept the vendor API, then choose **Build SDRplay support** before the first
+and accept the vendor API, then choose **Install SDRplay support** before the first
 start. Link users to [SDRplay setup](SDRPLAY_SETUP.md); do not redistribute any
 vendor component.
 

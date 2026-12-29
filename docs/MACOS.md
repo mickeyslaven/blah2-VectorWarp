@@ -12,14 +12,15 @@ fallback, and can use a locally attached KrakenSDR.
 
 ## Prerequisites
 
-Use Xcode Command Line Tools, Python 3.9 or newer, and Node.js 24 LTS. Install the open-source
+Use Xcode Command Line Tools, Python 3.9 or newer, and a patched Node.js release
+(`22.23.4+`, `24.22.1+`, or `26.12.1+`; Homebrew packages bundle `24.22.1`). Install the open-source
 build dependencies with Homebrew:
 
 ```sh
 brew install node@24 cmake ninja pkgconf asio rapidyaml cpp-httplib armadillo fftw rapidjson catch2
 ```
 
-Full builds include USRP/B210, dual HackRF and [Network IQ](NETWORK_IQ.md). Install their libraries with Homebrew.
+Full builds include Ettus USRP B210 (single-motherboard B210 via UHD), dual HackRF, and [Network IQ](NETWORK_IQ.md). Install their libraries with Homebrew.
 
 ```sh
 brew install uhd hackrf zeromq
@@ -48,9 +49,10 @@ script/build-macos.sh --backend all --test
 build/macos/artifact/script/vectorwarp-macos
 ```
 
-The public build supports only `--backend all`: it builds USRP and HackRF
-adapters using the installed open-source libraries, includes the RSPduo local
-adapter source kit, and retains Kraken's built-in network client. Receiver
+The public build supports only `--backend all`: it builds Ettus USRP B210 (UHD),
+HackRF, and Network IQ adapters using the installed open-source libraries,
+includes the RSPduo local adapter source kit, and retains Kraken's built-in
+network client (experimental CR-8 remains off by default). Receiver
 selection is a runtime setting, not a different radar-core build. These commands
 do not configure or connect to a Kraken host. The Homebrew formula installs the local
 Kraken companion automatically. For a source build, stage it into the same
@@ -166,9 +168,10 @@ Apple Silicon, including the standalone package with Homebrew hidden.
 Workflow definitions alone are not execution evidence for the current source.
 
 The matching [Linux release-package run](https://github.com/mickeyslaven/blah2-VectorWarp/actions/runs/35400739837)
-historically passed all ten OS/architecture jobs, including their installed-service
-and Chromium smoke checks. Those earlier results do not establish acceptance of
-the current source or replace hardware qualification.
+historically passed all ten OS/architecture jobs at that time (the current Linux
+release matrix covers twelve OS/architecture targets), including their
+installed-service and Chromium smoke checks. Those earlier results do not
+establish acceptance of the current source or replace hardware qualification.
 
 The launcher uses Python’s kernel file locking and macOS process identity APIs.
 It records exact arguments and process birth time to avoid stopping an unrelated

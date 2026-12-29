@@ -28,56 +28,52 @@ for their illuminator rather than repeating demodulation.
    training symbols and prevents an arbitrary narrow tone from claiming lock.
 4. **Equalization:** acquire a feed-forward/decision-feedback equalizer from
    field-sync training, then adapt decision-directed between field syncs.
-5. **Qualified symbol decisions:** slice the eight terrestrial VSB levels and
-   publish EVM, field-sync correlation, equalizer error, lock age and cycle-slip
-   evidence. Content/FEC decoding is optional validation; it is not on the live
-   radar path.
+5. **Qualified symbol decisions and FEC:** slice the eight terrestrial VSB
+   levels (with 12-way trellis Viterbi decoding and `RS(207,187)` Reed-Solomon
+   FEC enabled by default in `AtscFullRemodulator` / `Atsc8VsbCodec`, plus
+   per-CPI `AtscClutterReferenceGuard`, optional sync blanking, and whitening)
+   and publish lock/quality evidence.
 6. **Coherent remodulation:** reinsert pilot and sync, apply the standards-
    correct pulse shape, return to the original lane sample grid, restore the
    received carrier phase and preserve exact input-sample/group-delay mapping.
 7. **Per-CPI selection:** use reconstruction only after sustained field and
-   timing lock, bounded EVM, continuous provenance and a predeclared offline
-   improvement test. Any gap, discontinuity, ambiguity or confidence failure
-   selects raw samples for that CPI.
+   timing lock, bounded quality gates, and continuous provenance. Any gap,
+   discontinuity, ambiguity, or confidence failure falls back cleanly for that
+   CPI.
 
-## Reusable components
+## Implementation and external references
 
-- **liquid-dsp** is the preferred production building-block library. It is
-  X11/MIT licensed and provides rational resampling, polyphase symbol timing,
-  NCO/PLL and LMS equalizer primitives. It is packaged for Fedora, Debian/
-  Ubuntu and Homebrew, including Linux and macOS on ARM64 and x86-64. VectorWarp
-  must pin and source-close one reviewed version like its other dependencies.
-  ATSC framing, confidence policy, phase restoration and remodulation remain
-  VectorWarp code because liquid-dsp is not an ATSC receiver.
-- **GNU Radio gr-dtv** already contains a complete ATSC receive pipeline and is
-  valuable as an offline interoperability oracle. It is GPL-3.0-or-later and a
-  large runtime, so it must not be copied, linked into, or made a required part
-  of the MIT-licensed VectorWarp binaries. An optional user-installed external
-  oracle may exchange recording files/results through a documented interface.
+- **Bespoke C++ and Vulkan GPU implementation:** VectorWarp implements ATSC 1.0
+  pilot projection and full 8-VSB demodulation/remodulation directly in MIT-
+  licensed C++ and Vulkan compute shaders (`AtscPilotProjector`,
+  `Atsc8VsbCodec`, `AtscFullRemodulator`, `AtscClutterReferenceGuard`, and the
+  GPU resident stages under `core/`). It does **not** link `liquid-dsp`
+  (an earlier design draft considered `liquid-dsp`, but the shipped
+  implementation is self-contained with zero extra DSP library dependency).
+- **GNU Radio gr-dtv** is GPL-3.0-or-later and is never linked into or bundled
+  with VectorWarp binaries; it may only be used externally by an operator as an
+  independent offline interoperability oracle on exported recordings.
 - Existing VectorWarp channelizers, fixed executors, recording provenance and
   raw-reference fallback remain the production transport. No demodulator may
   own SDR acquisition or create a receiver-specific processing fork.
 
-Primary references: [ATSC A/53 Part 2](https://www.atsc.org/wp-content/uploads/2015/03/a_53-Part-2-2011.pdf),
-[liquid-dsp](https://github.com/jgaeddert/liquid-dsp),
-[liquid-dsp symbol synchronizer](https://liquidsdr.org/doc/symsync/), and
-[GNU Radio gr-dtv](https://github.com/gnuradio/gnuradio/tree/main/gr-dtv).
+Primary reference: [ATSC A/53 Part 2](https://www.atsc.org/wp-content/uploads/2015/03/a_53-Part-2-2011.pdf).
 
 ## Efficiency limits
 
-- Persist carrier, timing and equalizer state across CPIs; allocate no full-CPI
-  scratch buffers and never demodulate the wideband input separately per lane.
+- Persist carrier, timing and equalizer state across CPIs; never demodulate the
+  wideband input separately per lane.
 - Run each reconstructor once at its channelized lane rate, then share its
   immutable result with all surveillance channels and downstream CAF workers.
 - Keep field-sync search bounded around predicted positions after acquisition.
   Reacquire globally only after a declared discontinuity or sustained lock loss.
-- Use SIMD CPU polyphase/equalizer kernels first. Batch independent illuminator
-  lanes on the existing fixed executor. Move FIR/resampling to the GPU only
-  after benchmarks show transfer-free resident processing is faster; do not add
-  device copies merely to claim GPU use.
-- Expose stage timings, queue depth, fallback count and reconstruction reuse in
-  health telemetry. Processing admission must reject a configuration whose
-  measured worst-case cost cannot meet the CPI cadence.
+- Both CPU and transfer-free Vulkan GPU-resident implementations are shipped
+  and exercised in tests (`TestAtscFullRemodulation.cpp`,
+  `TestAtscRemodReplay.cpp`, `TestGpuAtscRemodVulkan.cpp`), sharing identical
+  guard/fallback semantics.
+- Expose stage timings, fallback reason (`atsc_reference`), and clutter-guard
+  decisions in live telemetry. Processing admission must reject a configuration
+  whose measured worst-case cost cannot meet the CPI cadence.
 
 ## Configuration and capability model
 
@@ -119,35 +115,29 @@ reproduce the decision.
 
 ## Implemented stages
 
-Dedicated ATSC 1.0 lanes now support live `pilot_aided` conditioning (default
-under `automatic`) and full 8-VSB `atsc_remodulation` (`atsc_remod`,
-`output_sample_rate_hz >= 6 MHz`) on both CPU and Vulkan GPU. In addition, the
-repository contains standards-exact segment/PN511/PN63 field
-synchronization, held-out training validation, a continuity-aware symbol
-reconstructor, and a bounded completed-recording acquisition tool. The selector
-requires consecutive locks, checks independently held-out EVM, preserves sample
-provenance, and returns the unchanged raw symbols after a gap, corrupt training,
-or failed quality gate. The offline tool isolates a single 6 MHz lane before
-carrier/timing recovery so adjacent illuminators cannot create false confidence.
+Dedicated ATSC 1.0 lanes support live `pilot_aided` conditioning (default under
+`automatic`) and full 8-VSB `atsc_remodulation` (`atsc_remod`,
+`output_sample_rate_hz >= 6 MHz`) on both CPU (`src/process/conditioning/AtscPilotProjector.h`,
+`src/process/conditioning/Atsc8VsbCodec.h`, `src/process/conditioning/AtscFullRemodulator.h`,
+`src/process/conditioning/AtscClutterReferenceGuard.h`) and Vulkan GPU-resident
+pipelines (`core/`). Live `atsc_remodulation` performs 8-VSB carrier/timing/field-sync
+recovery, adaptive equalization, 12-way Viterbi + `RS(207,187)` FEC decoding,
+pulse-shaped remodulation, causal clutter-reference guarding
+(`atsc_remod_clutter_reference: auto` / `remodulated` / `raw`), and optional
+sync blanking (`atsc_remod_blank_syncs`) and whitening (`atsc_remod_whiten`).
 
 Configuration continues to reject the reserved `decision_directed` name; select
 `automatic`, `pilot_aided`, `atsc_remodulation` (`atsc_remod`), or `raw` for
 live ATSC 1.0 lanes.
 
-### ATSC 3.0 soft reconstruction
+### Retired research: ATSC 3.0 soft reconstruction
 
-The experimental ATSC 3.0 path retains the LDPC decoder's converged soft
-beliefs after an independently valid LDPC syndrome and BCH remainder. It maps
-those beliefs to the per-cell posterior constellation mean and a bounded
-deterministic-energy confidence. Pilots have confidence one; an undecoded FEC
-block has confidence zero and therefore retains its measured raw carrier.
-
-Offline symbol-native qualification compares the hard reconstruction, the
-posterior mean, a measured-channel/phase-restored posterior, and bounded
-confidence-weighted physical-reference mixtures against the identical raw IQ.
-Selection and holdout partitions both include decoded-waveform and measured-
-waveform target controls. No posterior candidate becomes live merely because
-FEC passed: it must reduce target-normalized background on both partitions and
-independent recordings while respecting the target-response and false-peak
-limits. This distinction is important because FEC certainty does not model
-transmitter nonlinearities, oscillator residuals, or the propagation channel.
+An earlier offline ATSC 3.0 LDPC/BCH posterior-mean reconstruction prototype
+was evaluated and rejected because no candidate consistently beat the raw
+physical control after target normalization on independent recordings; its
+offline decoder and scripts have been removed from the repository (see the
+historical record in [atsc3-exact-grid-reference.md](atsc3-exact-grid-reference.md)).
+Live ATSC 3.0 lanes report `effective_mode: raw` with reason
+`atsc3_reconstruction_not_qualified`; operators seeking wideband OFDM reference
+conditioning can opt into the modulation-agnostic `process.clutter.ofdm_reference`
+stage on CPU or Vulkan GPU.

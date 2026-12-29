@@ -106,9 +106,9 @@ The current source uses ordinary schema-3 measured-hit confirmation when
 promotion is off and a distinct schema-4 disjoint-credit experiment when on.
 The experiment rejects infeasible M/N settings instead of extending lifetime:
 HP 4-of-6 must keep promotion disabled. Public output now explicitly separates
-detector measurement, guided prediction and coast. See
-`EXPERIMENTAL_GUIDED_CONFIRMATION_20261112.md` for the bounded contract,
-restore/gap behavior, tests and remaining acceptance gates.
+detector measurement, guided prediction and coast. (The companion
+`EXPERIMENTAL_GUIDED_CONFIRMATION_20261112.md` snapshot referenced when this
+note was written was subsequently removed during repository cleanup.)
 
 The review also identified a concrete source overrun behind the blocked
 correctness investigation: the disabled stationary-clutter buffer allocated
@@ -122,8 +122,9 @@ production-shader correctness suite, including ordinary 4-of-6 and mixed
 experimental lineage cases, without allocator corruption. The isolated
 confirmation and lineage modes pass too. Cold llvmpipe JIT still trips the
 unchanged guided-work budget; only the warm bounded-cache run is behavioral
-acceptance. Exact receipts and the unchanged live-promotion NO-GO are recorded
-in `EXPERIMENTAL_GUIDED_CONFIRMATION_20261112.md`.
+acceptance. Exact receipts and the unchanged live-promotion NO-GO were recorded
+in the subsequently removed `EXPERIMENTAL_GUIDED_CONFIRMATION_20261112.md`
+snapshot.
 
 ## 2026-11-12 applied-weight provenance correction
 
@@ -199,7 +200,7 @@ explicit memory/cell/time limits and failure latching. It has no detector or
 tracker consumer. Backend arrays retain their native/portable precision;
 presentation maps remain unchanged. The replay-only lane stays replay-only.
 
-See `LIVE_TEMPORAL_SHADOW_20261112.md` for the exact data boundary and remaining
-qualification gates. Source tests admit both current site geometries but do not
+(The companion `LIVE_TEMPORAL_SHADOW_20261112.md` snapshot referenced when this
+note was written was subsequently removed during repository cleanup.) Source tests admit both current site geometries but do not
 establish target copy/computation budgets, radar cadence or RF benefit. Enabling,
 deployment, promotion and release remain outside this source milestone.

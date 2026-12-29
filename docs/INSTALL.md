@@ -52,8 +52,9 @@ VectorWarp and does not need to be installed or upgraded separately.
 ## Complete setup
 
 `vectorwarp` opens **Settings**. Select **Start setup** and complete Receiver,
-Tuning, Sites, Radar, Data, and Review. **Finish & Start radar** saves the
-configuration, applies it to the receiver, and starts processing.
+Tuning, Sites, Radar, Data (storage estimate), and Review (automatic features
+and final check). **Finish & Start radar** saves the configuration, applies it
+to the receiver, and starts processing.
 
 See [Set up VectorWarp](SETUP.md) for the complete guided setup, receiver,
 array, ADS-B, recording, and replay instructions.
@@ -100,6 +101,7 @@ brew services restart vectorwarp
 | `vectorwarp start` | Start the receiver, API, and radar processor. |
 | `vectorwarp stop` | Stop VectorWarp. |
 | `vectorwarp restart` | Restart VectorWarp with the saved settings. |
+| `vectorwarp build-kraken` | Download pinned sources and build this release's local KrakenSDR companion (Linux). |
 | `vectorwarp status` | Show service status. |
 | `vectorwarp logs` | Show recent logs. |
 | `vectorwarp version` | Show the installed Linux package version. |
@@ -133,7 +135,7 @@ Use the radar computer's hostname or IP address in place of
 | Fedora | 43 | x86-64 | DNF |
 | DragonOS | Matching supported Ubuntu base | x86-64 or ARM64 | APT |
 | Raspberry Pi OS | Debian 12 or 13 base | ARM64 | Unsupported (archived / legacy) |
-| macOS | Current supported release | Apple Silicon (ARM64) | Homebrew |
+| macOS | Current supported release | Apple Silicon (ARM64) | Homebrew or signed PKG |
 
 The [package page](https://mickeyslaven.github.io/blah2-VectorWarp/#install)
 selects the matching download for each supported Linux system.
@@ -159,8 +161,8 @@ installer. The application is installed at `/Applications/VectorWarp.app`.
 
 ## Build from source
 
-Source builds support Linux systems with Node.js 22 or newer, CMake, a C++
-compiler, and the receiver libraries below.
+Source builds support Linux systems with patched Node.js `22.23.4+`, `24.22.1+`,
+or `26.12.1+`, CMake, a C++ compiler, and the receiver libraries below.
 
 ### 1. Install Linux build dependencies
 
@@ -183,7 +185,9 @@ sudo dnf install gcc-c++ cmake make ninja-build git curl tar zip unzip \
   eigen3-devel openssl-devel zlib-devel patch
 ```
 
-Install Node.js 22 or newer, then check:
+Install a supported patched Node.js release (`22.23.4+`, `24.22.1+`, or
+`26.12.1+`; odd-numbered lines such as 23/25 and unpatched 22.x/24.x releases
+are rejected), then check:
 
 ```bash
 /usr/bin/node --version
@@ -208,7 +212,9 @@ Settings; receiver-subset builds are internal test fixtures, not install paths.
 
 For RSPduo, install the SDRplay Hardware API before building the adapter. See
 [SDRplay setup](SDRPLAY_SETUP.md).
-USRP and B210 support requires UHD 4.1 or newer.
+Live USRP capture supports single-motherboard Ettus USRP B210 receivers and
+requires UHD 4.1 or newer. Experimental Dragon Labs CR-8 support is disabled by
+default in public `--backend all` builds (`-DBLAH2_ENABLE_CR8=OFF`).
 
 ### 3. Build and install
 

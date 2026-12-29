@@ -4,8 +4,8 @@
 
 > **THIS IS A DEVELOPMENT BUILD. EXPECT BUGS AND REPORT VIA GITHUB ISSUES PLEASE AND THANK YOU!**
 
-VectorWarp is an open-source passive-radar application for Linux and macOS. It
-supports KrakenSDR (5 channels), Ettus USRP/UHD, HackRF, SDRplay RSPduo, and
+VectorWarp is an open-source passive-radar application for Linux and macOS (Apple Silicon). It
+supports KrakenSDR (2–5 channels), Ettus USRP B210 (via UHD 4.1+), dual HackRF, SDRplay RSPduo, and
 Dragon Labs CR-8 (8 channels) — experimental support. Please contact the
 VectorWarp developers if you encounter any issues. Experimental PlutoSDR
 support is also available via GNU Radio and [Network IQ](docs/NETWORK_IQ.md).
@@ -36,11 +36,21 @@ estimates, recording, replay, receiver setup, and a 3D airspace map.
   presentation delay–Doppler maps under ABI24), with automatic CPU fallback.
 - Dedicated ATSC 1.0 station lanes supporting live `pilot_aided` (default under
   `automatic`) and full 8-VSB `atsc_remodulation` (`atsc_remod`,
-  `output_sample_rate_hz >= 6 MHz`) on both CPU and Vulkan GPU.
-- Persistent multi-CPI tracking with candidate, active, and coasting states.
-- Automatic clutter suppression plus a learned stationary-clutter map.
-- Coherent bearing estimation, calibrated beam banks, measured array
-  manifolds, and bistatic geolocation tools.
+  `output_sample_rate_hz >= 6 MHz`, with automatic clutter-reference guarding,
+  optional sync blanking, and whitening) on both CPU and Vulkan GPU, plus
+  opt-in modulation-agnostic OFDM reference conditioning.
+- Clutter suppression via Wiener-Hopf ECA with opt-in Sliding ECA, Sparse
+  ECA-CD, and a learned stationary-clutter occupancy map (disabled by default).
+- Persistent multi-CPI tracking with candidate, active, and coasting states,
+  plus opt-in 2-CPI temporal integration, 4/8-CPI track-before-detect, and
+  multi-illuminator multi-channel coherent combining.
+- Coherent bearing estimation, calibrated and adaptive beam banks
+  (`coherent_beam_bank`, `noise_whitened_beam_bank`, CPU `lcmv_beam_bank`),
+  measured array manifolds, and bistatic geolocation tools.
+- Multi-site and multi-illuminator fusion (coherent multi-site fusion,
+  cooperative track/detection fusion, 2-site altitude envelopes, 4+ site S-D
+  branch resolution, horizontal clutter quarantine, and suspicious-track
+  ledger).
 - Automatic processing defaults with manual controls for tuning.
 
 ### Arrays and receivers
@@ -53,14 +63,20 @@ estimates, recording, replay, receiver setup, and a 3D airspace map.
   frequency-based spacing in one view.
 - Automatic gain or automatic gain per channel, with the selected values shown
   in Settings.
-- KrakenSDR Suite V2 (5 channels), Ettus USRP/UHD including B210, dual HackRF,
-  SDRplay RSPduo, and Dragon Labs CR-8 (8 channels) — experimental support.
-  Please contact the VectorWarp developers if you encounter any issues.
+- KrakenSDR Suite V2 (2–5 live channels; up to 8 replay channels), Ettus USRP
+  B210 (single-motherboard B210 via UHD 4.1+), dual HackRF, SDRplay RSPduo
+  (local adapter source kit), [Network IQ](docs/NETWORK_IQ.md) (compiled into
+  `--backend all` packages), and Dragon Labs CR-8 (8 channels) — experimental
+  support (`-DBLAH2_ENABLE_CR8=OFF` in public packages). Please contact the
+  VectorWarp developers if you encounter any issues. Native RTL-SDR and SoapySDR
+  backends are not included.
 - Receiver discovery and guided setup that saves each step as it is completed.
 
 ### Live aircraft and maps
 
-- Fused local and online ADS-B and MLAT feeds with source provenance.
+- Fused local and online ADS-B and MLAT feeds with source provenance, opt-in
+  FAA NACp truth-uncertainty evaluation (`ADSB_DIRECT`/`ADSR`, disabled by
+  default), and optional Planespotters.net aircraft photos.
 - Remote ID integration for nearby drones.
 - Interactive 3D aircraft, transmitter, and receiver models with true heading,
   climb, descent, altitude, and terrain.
@@ -77,10 +93,10 @@ estimates, recording, replay, receiver setup, and a 3D airspace map.
 
 ### Record, review, and replay
 
-- Manual IQ recording and automatic aircraft-triggered clips with pre-roll and
-  post-roll.
-- Portable recording bundles containing IQ, aircraft data, receiver settings,
-  array geometry, timing, and processing configuration.
+- Manual IQ recording and automatic aircraft-triggered (and opt-in
+  unmatched-motion) clips with pre-roll and post-roll.
+- Portable recording bundles (`.vwr` packages) containing IQ, aircraft data,
+  receiver settings, array geometry, timing, and processing configuration.
 - Hardware-independent replay: a recording can be reviewed on a different SDR
   host by loading its packaged configuration.
 - Browser playback with a floating timeline for pause, scrub, rewind, and skip.
@@ -90,13 +106,18 @@ estimates, recording, replay, receiver setup, and a 3D airspace map.
 
 ### Browser control and diagnostics
 
-- A responsive setup assistant and organized Simple, Advanced, and Experimental
-  settings.
-- Live health, timing, source, calibration, GPU, recording, and receiver status.
+- A responsive setup assistant and seven organized settings tabs (**Receiver**,
+  **Array**, **Radar**, **Aircraft**, **Recording**, **Experimental**, and
+  **Connectivity**) with collapsible **Technical controls** disclosures.
+- Live health, timing, source, calibration, GPU, recording, and receiver status,
+  plus opt-in TCP track forwarding and OPRS evaluation event export (`oprs/`).
 - Settings validation, automatic selections with their resolved values, and
-  controlled Save & Restart.
-- Sanitized issue reports with free-form comments, configuration, service
-  status, and logs.
+  controlled **Save display**, **Save for later**, and **Save & Restart** /
+  **Apply & Restart** actions.
+- Sanitized issue reports with free-form comments and structured diagnostic
+  metadata (excluding full config, raw logs, location, serials, IPs, callsigns,
+  and IQ) submitted via the report relay with preview/copy and optional GitHub
+  issue link.
 
 ## Current development highlights
 
@@ -128,11 +149,12 @@ Current development builds (`v0.1.66` series) include:
   federated nodes and channels, and the delay–Doppler plot preserves
   detections, tracks, coasting tracks, ADS-B, and Remote ID even if a heatmap
   is unavailable.
-- **One unified all-receiver build** for KrakenSDR, USRP/UHD, dual HackRF, and
-  the local SDRplay adapter kit; every receiver normalizes its samples at
-  ingress and runs the same clutter, ambiguity, fusion, temporal, detection,
-  and tracking pipeline, with optional wideband FM/ATSC channelization into
-  independent phase-preserving station lanes.
+- **One unified all-receiver build** for KrakenSDR, Ettus USRP B210 (UHD), dual
+  HackRF, Network IQ, and the local SDRplay adapter kit (CR-8 remains opt-in at
+  compile time via `-DBLAH2_ENABLE_CR8=ON`); every receiver normalizes its
+  samples at ingress and runs the same clutter, ambiguity, fusion, temporal,
+  detection, and tracking pipeline, with optional wideband FM/ATSC
+  channelization into independent phase-preserving station lanes.
 - **Per-node capability reporting, resilient telemetry, and config-preserving
   upgrades** across Linux (Ubuntu, Debian, Fedora, DragonOS) and macOS (Apple
   Silicon). Intel Macs and Raspberry Pi are unsupported.

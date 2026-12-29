@@ -1,6 +1,15 @@
-# Cross-frequency support before lane confirmation
+# Cross-frequency support before lane confirmation (retired offline experiment)
 
-This is an offline, radar-only **shadow** comparison. It does not install a profile, change a detector threshold, declare aircraft, or add hits to the operational pass scorecard. The existing same-transmitter tracker can maintain excess path and path rate on a single site; its output is an ellipse/range-rate constraint, never a position. The new scorer follows multi-site trajectory **branches** through unconfirmed/subthreshold map returns. It cannot create a new multi-site branch without coincident radar detections on at least two distinct sites. Two-site births retain fixed-altitude/vertical-rate assumptions and may have several branches. Three sites alone do not certify a unique aircraft.
+> **Retired / removed offline experiment:** The standalone offline shadow
+> scorer (`cross-frequency-likelihood.js`, `replay-cross-frequency-likelihood.js`,
+> and `cross-frequency-likelihood.test.js`) described in this document was removed
+> from the repository in commit `fbf1df8b`. Live multi-illuminator
+> cross-frequency support is now owned by `CrossFrequencySupportTracker` inside
+> `api/multi-illuminator-track-fusion.js` (covered by
+> `api/cross-frequency-support.test.js`). This document is retained only as a
+> historical record of the retired shadow-replay design and acceptance criteria.
+
+This was an offline, radar-only **shadow** comparison. It did not install a profile, change a detector threshold, declare aircraft, or add hits to the operational pass scorecard. The existing same-transmitter tracker can maintain excess path and path rate on a single site; its output is an ellipse/range-rate constraint, never a position. The new scorer follows multi-site trajectory **branches** through unconfirmed/subthreshold map returns. It cannot create a new multi-site branch without coincident radar detections on at least two distinct sites. Two-site births retain fixed-altitude/vertical-rate assumptions and may have several branches. Three sites alone do not certify a unique aircraft.
 
 ## Measurement and likelihood
 
@@ -20,16 +29,15 @@ The feature is the projected cell's display value minus its guard-annulus median
 
 Visibility and reliability are fixed profile parameters in [0,1]. This is a mixture model: a faded target looks like the null. A quiet observed in-coverage cell can give L<1; an absent/out-of-coverage map is neutral (L=1), never penalized as a measured miss or counted as a hit by itself. A changed grid, channel role, carrier, processing mode or configuration rejects the profile. Calibrate observable dropouts separately if missingness depends on the scene. Average each lane ratio across its time-error samples. Average across carriers in each transmitter site, then average across sites with **fixed weights**, including neutral missing lanes. This composite measure avoids assuming any independence between carriers or sites. It is not a posterior, a joint generative model for simultaneous visibility, or a calibrated false-alarm probability. We do not multiply scores across CPIs: persistence counts comparisons above a frozen threshold (three of six) on a track selected from many branches. Trial selection, temporal dependence, and tail calibration must be measured end-to-end.
 
-## Replay contract
+## Historical replay contract (removed)
 
-    node script/replay-cross-frequency-likelihood.js SETUP.yml PROFILE.json COHORTS.ndjson > shadow.ndjson
-    node --test api/cross-frequency-likelihood.test.js
+The retired CLI previously consumed NDJSON lane-frame cohorts against a
+`vectorwarp-cross-frequency-profile-v1` profile; those standalone scripts and
+tests have been removed. Each input line was an array of the enabled native lane frames for one CPI, in acquisition order; use '-' for stdin. Preserve maps, native sample positions, detections, capture epoch and processing identity. Leave ADS-B and any truth labels in a **separate evaluation file**. Output is one diagnostic row per input, with branch ID, seed detection/provenance, sample interval, per-carrier cells, per-site ratios, support history, and explicit false operational/geographic claim flags. Rejected rows exit non-zero. Missing complete lane frames are rejected; an explicitly missing map within an otherwise valid frame is unavailable.
 
-Each input line is an array of the enabled native lane frames for one CPI, in acquisition order; use '-' for stdin. Preserve maps, native sample positions, detections, capture epoch and processing identity. Leave ADS-B and any truth labels in a **separate evaluation file**. Output is one diagnostic row per input, with branch ID, seed detection/provenance, sample interval, per-carrier cells, per-site ratios, support history, and explicit false operational/geographic claim flags. Rejected rows exit non-zero. Missing complete lane frames are rejected; an explicitly missing map within an otherwise valid frame is unavailable.
+There was never a qualified field profile in the repository. A real profile required:
 
-The accompanying test builds a fully specified **synthetic-only** profile. There is no qualified field profile in the repository. A real profile needs:
-
-- Schema `vectorwarp-cross-frequency-profile-v1`; immutable profile ID, signal fitting and null recording IDs, setup SHA-256 and the exact feature identifier exported by `api/cross-frequency-likelihood.js`. The setup hash covers capture, processing and locations, not truth.
+- Schema `vectorwarp-cross-frequency-profile-v1`; immutable profile ID, signal fitting and null recording IDs, setup SHA-256 and the exact feature identifier exported by the retired cross-frequency likelihood module. The setup hash covers capture, processing and locations, not truth.
 - A relative sample-clock error bound (ppm), frozen per-CPI hit ratio >1, and one model per enabled lane. Model fields: `edges_db`, `null_mass`, `visible_mass`, `visibility`, `reliability`, `mode_sha256`, `grid_sha256`, signed `lane_time_bias_s`, nonnegative `lane_time_error_s`. Helpers `setupDigest`, `frameMode`, `gridDigest` compute the binding hashes. ID strings identify supplied artifacts; they do not prove calibration or independent split membership.
 - Independent background captures representative of range/Doppler, mode, interference and time-of-day, plus known injected/replayed targets with realistic fading for the visible distribution. Fit conditional models or withhold the profile if the single lane table is not valid across the tested region. Keep profile fitting/threshold choice disjoint from acceptance dates, aircraft passes and null recordings.
 

@@ -67,8 +67,12 @@ metadata is not injected into native processing settings.
 ATSC requires version `1.0`, `3.0`, or `unknown`. Six MHz never implies ATSC 1.0.
 Unknown/unrecognized waveforms map to `CUSTOM` raw IQ with a warning. Raw
 dedicated and qualified array references use the shared channelizer; ATSC 1.0
-pilot conditioning requires a dedicated reference. ATSC 3.0 pilot conditioning
-and waveform payload synthesis are unavailable and produce actionable errors.
+dedicated references support both `pilot_aided` and full 8-VSB
+`atsc_remodulation` (`output_sample_rate_hz >= 6 MHz`). ATSC 3.0
+`atsc_reference_mode` pilot/remodulation selectors and waveform payload
+synthesis are unavailable and produce actionable errors (opt-in
+modulation-agnostic OFDM reference conditioning is separately available under
+`process.clutter.ofdm_reference`).
 The same capability predicate is used by setup preview and API validation.
 
 ## Providers, bounded cache, and FCC ingestion dependency

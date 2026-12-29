@@ -11,7 +11,8 @@ package administration described below apply to Linux.
 
 The unified VectorWarp package includes our RSPduo adapter source kit, not
 SDRplay's proprietary API or installer. You install the API, then VectorWarp
-compiles the adapter locally from **Settings → Build SDRplay support**.
+compiles the adapter locally from **Settings → Receiver → Receiver software →
+Install SDRplay support**.
 Source builders use `--backend all` for the same workflow; receiver-specific
 core builds are not public build options. On macOS, `--backend all --with-rspduo`
 can additionally compile the adapter against an explicitly supplied local SDK
@@ -35,7 +36,7 @@ not establish compatibility with a service running in a different OS environment
 
 ## 2. Build the VectorWarp adapter
 
-In VectorWarp, select RSPduo in **Settings**, then choose **Build SDRplay support**
+In VectorWarp, select RSPduo in **Settings**, then choose **Install SDRplay support**
 when offered. The build checks the installed source kit, compiler and API;
 progress or a specific error appears in Settings. Rebuild when the package or
 SDK changes. Building does not start radar.
@@ -44,8 +45,8 @@ An upgrade to VectorWarp 0.1.7 or newer restores only VectorWarp services that
 were running before the upgrade; it does not rebuild this locally compiled
 adapter or restart the separate SDRplay API service. If the installed core or
 SDK changed, the old adapter may be marked stale and RSPduo processing will
-refuse startup. Check **Build SDRplay support** in Settings, rebuild when
-prompted, then use **Save & Restart**. An active processor service alone is
+refuse startup. Check **Receiver software** in Settings, choose **Install
+SDRplay support** to rebuild when prompted, then use **Save & Restart**. An active processor service alone is
 not proof of fresh RSPduo capture.
 
 ## 3. Configure and start RSPduo
@@ -67,7 +68,7 @@ The current adapter has separately been tested with API 3.15 on a physical RSPdu
 
 ## 4. Check the SDRplay service
 
-Open **Check receiver software**:
+Open **Receiver software** under **Settings → Receiver** and select **Scan for receivers**:
 
 - **Installed and running:** VectorWarp reuses the API without restarting it.
 - **Installed but stopped:** select RSPduo and choose **Save & Restart**.
@@ -76,7 +77,7 @@ Open **Check receiver software**:
   upgrades, staging and dry runs do not. It never enables boot startup.
 - **Custom, ambiguous or overridden service:** automatic startup stops with an
   error. Have an administrator review and start it locally, then recheck in
-  Settings. If **Check receiver software** offers a reviewed service action,
+  Settings. If **Receiver software** offers a reviewed service action,
   follow the [RSPduo setup steps](SETUP.md#sdrplay-rspduo).
 - **Not found or not verified:** the page shows the official download link.
   If already installed, check its installation and service, then run the check again.

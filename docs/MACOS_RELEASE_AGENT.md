@@ -1,27 +1,35 @@
 # Scripted macOS release agent
 
 This is a local `launchd` job, not a Codex/AI automation or a GitHub
-self-hosted runner. GitHub-hosted macOS 15 runners build and test both runtimes
-on every pull request, merge to `main`, and stable version tag. A separate,
+self-hosted runner. The self-hosted Apple Silicon ARM64 runner
+(`vectorwarp-macos-arm64`, with GitHub-hosted `macos-15` fallback for external
+forks) builds and tests the Apple Silicon (`arm64`) standalone runtime on every
+pull request, merge to `main`, and stable version tag (Intel Macs are
+unsupported; the packaged installer keeps the `-macos-universal.pkg` filename
+for compatibility). A separate,
 explicit publish dispatch promotes the exact Linux candidate after at least 600
 consecutive healthy seconds of package-bound live acceptance to a
 draft; creating a tag alone does not authorize release. Every 15 minutes while this
 Mac is logged in, the local agent looks for a newer stable draft. It accepts
-only a tag on `main` with current successful hosted checks, exact-tag Mac runtime
-builds, and a successful signing job from that tag's publish dispatch. Older green runs cannot hide
+only a tag on `main` with current successful hosted checks, an exact-tag or
+exact-SHA `main` standalone ARM64 runtime run, and a successful signing job from
+that tag's publish dispatch. Older green runs cannot hide
 newer failures, and the selected runs are checked again before publication.
-It decrypts the two audited CI runtimes, checks corresponding
-source and notices, signs with local Developer ID certificates, submits the
-package to Apple, staples and verifies it, uploads the Mac PKG/source/receipt,
-then publishes the draft and waits for the public download matrix to appear.
+It decrypts the audited CI ARM64 runtime, locally builds and verifies the
+corresponding-source tarball (`vectorwarp-<version>-macos-corresponding-source.tar.gz`) and notices,
+signs with local Developer ID certificates, submits the package to Apple,
+staples and verifies it, uploads the Mac PKG/source/receipt, publishes the
+draft, dispatches `publish-package-repository.yml` and `homebrew.yml` in
+parallel (when `auto_dispatch_downstream` is enabled, default `true`), and waits
+for the public download matrix to appear.
 
 The recipient private key and Apple identities stay on this Mac. One current
-input manifest binds the exact candidate commit, hosted run, both runtime
-manifests, dependency inventories and source closures, compile-header versions,
+input manifest binds the exact candidate commit, standalone run, ARM64 runtime
+manifest, dependency inventory and source closure, compile-header versions,
 formula recipes, npm lock, Node pins, and notice inventory. There is no historical
 baseline fallback, version-transition exception, network source fetch, or
-automatic approval. Both architectures must pass the same closure and license
-checks; cached inputs repeat those checks before signing.
+automatic approval. Cached inputs repeat the same closure and license checks
+before signing.
 
 After reviewing those actual inputs, create an owner-only regular JSON file
 (`chmod 600`) outside the checkout with exactly these fields:
@@ -40,13 +48,13 @@ After reviewing those actual inputs, create an owner-only regular JSON file
 
 The exact required `files` keys come from `input_files()` in
 `script/prepare-macos-release-inputs.py`: the source npm lock and Node pin file,
-current notices manifest/index, and each architecture's standalone manifest,
+current notices manifest/index, and the `arm64` standalone manifest,
 inventory, closure, header versions and cpp-httplib formula. `sources` binds
 every file in the optional offline public-source directory, using the same
 digest/size records. Missing, extra, changed, linked or unreviewed inputs stop
 publication. Generating hashes alone does not establish source/license review.
 The current notice index must enumerate every production npm dependency's
-name/version/license and notice paths in both runtimes, plus the hashed native
+name/version/license and notice paths in the runtime, plus the hashed native
 notices. The validated notice manifest binds the complete public notice tree.
 
 Configure the absolute paths as `input_manifest`, `current_notices`, and,

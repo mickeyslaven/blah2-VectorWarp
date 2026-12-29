@@ -15,11 +15,17 @@ Homebrew formula, and the package download page through GitHub Actions.
 4. Add the Homebrew tap deploy key as `HOMEBREW_TAP_DEPLOY_KEY` in the
    `homebrew-publish` environment. Give it write access only to
    `mickeyslaven/homebrew-vectorwarp`.
-5. On the signing Mac, install the release agent:
+5. On the signing Mac, install the release agent (supplying the reviewed input
+   manifest and current notices directory; see
+   [MACOS_RELEASE_AGENT.md](MACOS_RELEASE_AGENT.md)):
 
    ```sh
-   python3 script/install-macos-release-agent.py --check
-   python3 script/install-macos-release-agent.py
+   python3 script/install-macos-release-agent.py --check \
+     --input-manifest /absolute/current-review.json \
+     --notices /absolute/current-notices
+   python3 script/install-macos-release-agent.py \
+     --input-manifest /absolute/current-review.json \
+     --notices /absolute/current-notices
    ```
 
 ## Validate a change
@@ -29,8 +35,11 @@ Kraken workflows. `release-packages.yml` builds the same native package profile
 used by releases without publishing it or receiving signing credentials.
 
 Before native signing or Homebrew publication, `script/verify-release-ci.py`
-authenticates successful `main` runs of CI, macOS adapters, macOS standalone,
-Homebrew and bundled Kraken for the exact merged source commit. PR merge
+authenticates successful `main` runs of CI (`ci.yml`), macOS adapters
+(`macos.yml`), Homebrew (`homebrew.yml`), and bundled Kraken
+(`kraken-bundled.yml`) by default for the exact merged source commit
+(`macos-standalone.yml` is verified alongside them via `--workflows` in
+`script/verify-release-readiness.py` and `script/macos-release-agent.py`). PR merge
 snapshots and another commit cannot qualify it. The latest matching run must
 be complete and successful; a newer failure or pending run supersedes an older
 success. A publication run cannot attest itself, so repeat hosted checks before
@@ -69,7 +78,7 @@ physical GPU qualification, and live soak is already green for the exact pinned
 publication step, preventing burned immutable version numbers when a single
 platform or audit check needs a fix.
 
-1. Run `python3 script/preflight-ci-local.py` locally (18 fast offline checks
+1. Run `python3 script/preflight-ci-local.py` locally (21 fast offline checks
    including YAML/SHA pins, repository budget, CI workflow contracts, and
    `standalone-isolation`), then merge passing changes to `main` (including
    synced `CITATION.cff`, `README.md` metadata, and `HOMEBREW_VERSION` in
@@ -79,8 +88,9 @@ platform or audit check needs a fix.
    instead of concurrent `gh run watch` loops):
    - Automatic `main` workflows (`ci.yml`, `macos.yml` — Apple Silicon build,
      replay, Kraken, lifecycle, and the 9 macOS-specific Node suites while Linux
-     `ci.yml` gates the ~137 cross-platform API/DOM suites — `homebrew.yml`, and
-     `kraken-bundled.yml`).
+     `ci.yml` gates the cross-platform API/DOM test suites (~166 unique commands
+     / 171 invocations across `test`, `test:receiver-management`, and `test:dom`) —
+     `homebrew.yml`, and `kraken-bundled.yml`).
    - Explicit `workflow_dispatch` on `main` of `release-packages.yml` with
      `version=MAJOR.MINOR.PATCH` and `publish=false` (pulls pre-baked GHCR
      builder and systemd service images from `build-linux-builder-images.yml`
@@ -132,9 +142,11 @@ platform or audit check needs a fix.
      `publish=true`, `candidate_run_id`, and `soak_receipt` to sign RPMs and
      create the draft release without rebuilding (~2 minutes).
 6. The macOS release agent verifies the exact tag (accepting the promoted tag
-   or exact-SHA `main` standalone run), signs and notarizes the Mac package,
-   attaches its receipt (and delegates corresponding-source assembly to GitHub
-   cloud via `publish-macos-corresponding-source.yml`), publishes the complete
+   or exact-SHA `main` standalone run), locally assembles and verifies
+   `vectorwarp-<version>-macos-corresponding-source.tar.gz` via
+   `script/prepare-macos-release-inputs.py`,
+   signs and notarizes the Mac package, uploads the PKG, corresponding-source
+   tarball, and receipt to the draft release, publishes the complete
    draft, and immediately dispatches **both** `publish-package-repository.yml`
    (`publish=true`) and `homebrew.yml` (`publish=true`, when `origin/main` and
    `HOMEBREW_VERSION` match the release) in parallel (idempotently tracked in
