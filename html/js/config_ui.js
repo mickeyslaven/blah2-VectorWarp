@@ -214,6 +214,7 @@ function renderClutterSettings() {
   const extraClutterKeys = ['atsc_remod_clutter_reference', 'atsc_remod_blank_syncs',
     'atsc_remod_whiten', 'atsc_remod_whitening_reg'];
   const hasAdvancedClutter = clutter.sparse_eca_cd !== undefined || clutter.ofdm_reference !== undefined ||
+    clutter.fm_hd_reference !== undefined ||
     extraClutterKeys.some(key => clutter[key] !== undefined);
   if (hasAdvancedClutter) {
     const {details: advDetails, fields: advFields} = compositeTuning('Advanced clutter & waveform conditioning');
@@ -223,6 +224,8 @@ function renderClutterSettings() {
       advFields.appendChild(group('sparse_eca_cd', clutter.sparse_eca_cd, ['process', 'clutter'], false));
     if (clutter.ofdm_reference && typeof clutter.ofdm_reference === 'object')
       advFields.appendChild(group('ofdm_reference', clutter.ofdm_reference, ['process', 'clutter'], false));
+    if (clutter.fm_hd_reference && typeof clutter.fm_hd_reference === 'object')
+      advFields.appendChild(group('fm_hd_reference', clutter.fm_hd_reference, ['process', 'clutter'], false));
     body.appendChild(advDetails);
   }
   return details;

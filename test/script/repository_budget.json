@@ -33605,6 +33605,342 @@
           4441
         ]
       }
+    },
+    {
+      "owner": "FM and NRSC-5 HD Radio reference conditioning (CPU + Vulkan GPU-resident), 2026-12-29",
+      "purpose": "Add constant-envelope analog WBFM soft-limiter and 6-subband NRSC-5 MP1/MP2/MP3 HD Radio OFDM sideband spectral whitening (FmHdReferenceConditioner.h + GpuFmHdReference.private.h), wire ABI trailer at fmHdOffset, CanonicalRadar/blah2/config-manager/config_ui integration, mutual exclusivity with ofdm_reference, and CPU/Vulkan parity tests (Gemini Carbon oppositional review).",
+      "rejected_reuse": "Existing DVB-T/ATSC3 ofdm_reference assumes full-band known-constellation OFDM pilots and cannot condition analog FM constant-envelope carriers or hybrid NRSC-5 asymmetric upper/lower MP1/MP2/MP3 sidebands without a dedicated FM/HD conditioner and Vulkan overlap-save stage.",
+      "cleanup_plan": "Maintain exact ceilings and permanent regression tests across test/unit/process/conditioning/TestFmHdReferenceConditioner.cpp, test/gpu/TestGpuResidentWire.cpp, test/gpu/TestGpuFmHdVulkan.cpp, api/config-manager.test.js, and api/config-settings-matrix.test.js.",
+      "changes": {
+        "context_characters:build-integration": [
+          137287,
+          139527
+        ],
+        "context_characters:build-integration/contracts": [
+          2542667,
+          2553419
+        ],
+        "context_characters:configuration-policy": [
+          303946,
+          310767
+        ],
+        "context_characters:installation/contracts": [
+          308103,
+          312033
+        ],
+        "context_characters:native-ambiguity": [
+          968124,
+          973411
+        ],
+        "context_characters:native-analysis/contracts": [
+          171733,
+          172810
+        ],
+        "context_characters:native-conditioning": [
+          322069,
+          350421
+        ],
+        "context_characters:native-integration/contracts": [
+          252825,
+          253902
+        ],
+        "context_characters:native-pipeline": [
+          447211,
+          451187
+        ],
+        "context_characters:native-pipeline/contracts": [
+          1181221,
+          1211123
+        ],
+        "context_characters:native-runtime": [
+          274198,
+          277515
+        ],
+        "context_characters:native-runtime/contracts": [
+          386216,
+          386738
+        ],
+        "context_characters:operational-tools/contracts": [
+          1237087,
+          1240027
+        ],
+        "context_characters:production": [
+          12853902,
+          12951076
+        ],
+        "context_characters:qualified-private-gpu": [
+          1535109,
+          1582046
+        ],
+        "context_characters:replay-evidence-tools/contracts": [
+          336457,
+          340387
+        ],
+        "context_characters:runtime-api/contracts": [
+          1340326,
+          1344256
+        ],
+        "context_characters:ui-presentation/contracts": [
+          880849,
+          881085
+        ],
+        "context_characters:ui-settings": [
+          381922,
+          382158
+        ],
+        "context_contract:native-pipeline->src/process/conditioning/FmHdReferenceConditioner.h": [
+          0,
+          1
+        ],
+        "context_dynamic:native-ambiguity": [
+          499,
+          503
+        ],
+        "context_files:native-conditioning": [
+          22,
+          23
+        ],
+        "context_files:native-pipeline/contracts": [
+          47,
+          48
+        ],
+        "context_files:production": [
+          707,
+          709
+        ],
+        "context_files:qualified-private-gpu": [
+          40,
+          41
+        ],
+        "context_imports:native-conditioning": [
+          25,
+          27
+        ],
+        "context_imports:native-pipeline": [
+          55,
+          56
+        ],
+        "context_lines:build-integration": [
+          2440,
+          2476
+        ],
+        "context_lines:build-integration/contracts": [
+          51579,
+          51763
+        ],
+        "context_lines:configuration-policy": [
+          4382,
+          4451
+        ],
+        "context_lines:installation/contracts": [
+          5175,
+          5229
+        ],
+        "context_lines:native-ambiguity": [
+          18709,
+          18815
+        ],
+        "context_lines:native-analysis/contracts": [
+          3771,
+          3797
+        ],
+        "context_lines:native-conditioning": [
+          7666,
+          8397
+        ],
+        "context_lines:native-integration/contracts": [
+          5260,
+          5286
+        ],
+        "context_lines:native-pipeline": [
+          8493,
+          8559
+        ],
+        "context_lines:native-pipeline/contracts": [
+          24466,
+          25231
+        ],
+        "context_lines:native-runtime": [
+          4838,
+          4893
+        ],
+        "context_lines:native-runtime/contracts": [
+          8351,
+          8360
+        ],
+        "context_lines:operational-tools/contracts": [
+          22475,
+          22488
+        ],
+        "context_lines:production": [
+          245428,
+          247645
+        ],
+        "context_lines:qualified-private-gpu": [
+          30747,
+          31898
+        ],
+        "context_lines:replay-evidence-tools/contracts": [
+          6109,
+          6166
+        ],
+        "context_lines:runtime-api/contracts": [
+          23796,
+          23853
+        ],
+        "context_lines:ui-presentation/contracts": [
+          14009,
+          14012
+        ],
+        "context_lines:ui-settings": [
+          6359,
+          6362
+        ],
+        "context_tokens:build-integration": [
+          21415,
+          21724
+        ],
+        "context_tokens:build-integration/contracts": [
+          620457,
+          622646
+        ],
+        "context_tokens:configuration-policy": [
+          72827,
+          74460
+        ],
+        "context_tokens:installation/contracts": [
+          72090,
+          72940
+        ],
+        "context_tokens:native-ambiguity": [
+          261275,
+          262631
+        ],
+        "context_tokens:native-analysis/contracts": [
+          40798,
+          41024
+        ],
+        "context_tokens:native-conditioning": [
+          81918,
+          89038
+        ],
+        "context_tokens:native-integration/contracts": [
+          62248,
+          62474
+        ],
+        "context_tokens:native-pipeline": [
+          90105,
+          90766
+        ],
+        "context_tokens:native-pipeline/contracts": [
+          291692,
+          299160
+        ],
+        "context_tokens:native-runtime": [
+          54055,
+          54667
+        ],
+        "context_tokens:native-runtime/contracts": [
+          96302,
+          96432
+        ],
+        "context_tokens:operational-tools/contracts": [
+          295174,
+          295965
+        ],
+        "context_tokens:production": [
+          3221874,
+          3246201
+        ],
+        "context_tokens:qualified-private-gpu": [
+          426864,
+          439445
+        ],
+        "context_tokens:replay-evidence-tools/contracts": [
+          81055,
+          81905
+        ],
+        "context_tokens:runtime-api/contracts": [
+          321351,
+          322201
+        ],
+        "context_tokens:ui-presentation/contracts": [
+          231448,
+          231503
+        ],
+        "context_tokens:ui-settings": [
+          95936,
+          95991
+        ],
+        "files:core": [
+          40,
+          41
+        ],
+        "files:src": [
+          294,
+          295
+        ],
+        "lines:api": [
+          42736,
+          42805
+        ],
+        "lines:cmake": [
+          1609,
+          1635
+        ],
+        "lines:core": [
+          30747,
+          31898
+        ],
+        "lines:html": [
+          18779,
+          18782
+        ],
+        "lines:root": [
+          812,
+          822
+        ],
+        "lines:src": [
+          107135,
+          108085
+        ],
+        "oversized_bytes:api/config-manager.js": [
+          140554,
+          144484
+        ],
+        "oversized_bytes:core/GpuResidentFrame.private.h": [
+          195833,
+          195876
+        ],
+        "oversized_bytes:html/js/config_ui.js": [
+          247697,
+          247933
+        ],
+        "oversized_bytes:src/blah2.cpp": [
+          274198,
+          277515
+        ],
+        "oversized_bytes:src/process/pipeline/CanonicalRadar.cpp": [
+          338094,
+          342021
+        ],
+        "oversized_lines:api/config-manager.js": [
+          2235,
+          2292
+        ],
+        "oversized_lines:html/js/config_ui.js": [
+          4441,
+          4444
+        ],
+        "oversized_lines:src/blah2.cpp": [
+          4838,
+          4893
+        ],
+        "oversized_lines:src/process/pipeline/CanonicalRadar.cpp": [
+          6303,
+          6368
+        ]
+      }
     }
   ]
 }

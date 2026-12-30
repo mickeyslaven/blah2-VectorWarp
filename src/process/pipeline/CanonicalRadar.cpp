@@ -19,6 +19,7 @@
 #include "process/analysis/ReplayCoherentObserverViews.h"
 #include "process/conditioning/AtscClutterReferenceGuard.h"
 #include "process/conditioning/FmReferenceQualityFilter.h"
+#include "process/conditioning/FmHdReferenceConditioner.h"
 #include "process/conditioning/FrontendPlan.h"
 #include "process/conditioning/OfdmReferenceConditioner.h"
 #include "process/detection/DopplerRidgeAdmission.h"
@@ -409,6 +410,9 @@ struct RadarBank::Context
   std::unique_ptr<conditioning::OfdmReferenceConditioner> ofdmConditioner;
   std::optional<conditioning::OfdmReferenceConditioner::Metrics>
     ofdmConditionerMetrics;
+  std::unique_ptr<conditioning::FmHdReferenceConditioner> fmHdConditioner;
+  std::optional<conditioning::FmHdReferenceConditioner::Metrics>
+    fmHdConditionerMetrics;
   std::vector<std::complex<double>> ofdmInputScratch;
   conditioning::AtscClutterReferenceGuard clutterRefGuard;
   bool lastClutterGuardUsedRaw = false;
@@ -694,6 +698,31 @@ struct RadarBank::Context
       ofdmConditioner =
         std::make_unique<conditioning::OfdmReferenceConditioner>(ofdmCfg);
     }
+    const bool fmHdEligibleStandard = definition.standard.empty() ||
+      definition.standard == "FM" || definition.standard == "HD-Radio" ||
+      definition.standard == "FM-HD" || definition.standard == "custom";
+    const bool fmQualityFilterActive =
+      config.experimentalFmReferenceQualityFilter && definition.standard == "FM";
+    if (config.fmHdReference.enabled && fmHdEligibleStandard && !config.arrayReference &&
+        !atscFullRemodulator && !atscPilotProjector && !ofdmConditioner &&
+        !fmQualityFilterActive)
+    {
+      conditioning::FmHdReferenceConditioner::Config fmHdCfg;
+      fmHdCfg.sampleRateHz = definition.outputRateHz;
+      fmHdCfg.blockFftSize = config.fmHdReference.blockFftSize;
+      fmHdCfg.analogPassbandHz = config.fmHdReference.analogPassbandHz;
+      fmHdCfg.analogStopbandHz = config.fmHdReference.analogStopbandHz;
+      fmHdCfg.softFloorRatio = config.fmHdReference.softFloorRatio;
+      fmHdCfg.hdEnabled = config.fmHdReference.hdEnabled;
+      fmHdCfg.maxHdBoostDb = config.fmHdReference.maxHdBoostDb;
+      fmHdCfg.hdMinSnrDb = config.fmHdReference.hdMinSnrDb;
+      fmHdCfg.hdFlatnessMin = config.fmHdReference.hdFlatnessMin;
+      fmHdCfg.hdLocalMedianBandwidthHz = config.fmHdReference.hdLocalMedianBandwidthHz;
+      fmHdCfg.hdPeakRegularization = config.fmHdReference.hdPeakRegularization;
+      fmHdCfg.remodulateReferenceForEca = config.fmHdReference.remodulateReferenceForEca;
+      fmHdConditioner =
+        std::make_unique<conditioning::FmHdReferenceConditioner>(fmHdCfg);
+    }
     if (config.stages.clutter && config.slidingEca.enabled && !config.arrayReference)
     {
       slidingEca = std::make_unique<clutter::SlidingEca>(
@@ -806,13 +835,18 @@ struct RadarBank::Context
       !config.atscRemodCafUseRaw &&
       definition.outputRateHz >= conditioning::kAtscMinimumSampleRateHz;
     const bool residentAtsc = !residentAtscRemod && atscPilotProjector && !config.arrayReference;
-    const bool residentOfdm = bool(ofdmConditioner) && !config.arrayReference;
+    const bool residentOfdm = bool(ofdmConditioner) && !config.arrayReference &&
+      config.ofdmReference.blockFftSize >= 1024u && config.ofdmReference.blockFftSize <= 16384u;
+    const bool residentFmHd = bool(fmHdConditioner) && !config.arrayReference &&
+      config.fmHdReference.blockFftSize >= 1024u && config.fmHdReference.blockFftSize <= 16384u;
     const bool residentReferenceCompatible =
       !fmReferenceFilter &&
       (!atscFullRemodulator || residentAtscRemod) &&
       (!atscPilotProjector || residentAtsc || residentAtscRemod) &&
       (!config.ofdmReference.enabled || residentOfdm || config.arrayReference ||
        atscFullRemodulator || atscPilotProjector) &&
+      (!config.fmHdReference.enabled || residentFmHd || config.arrayReference ||
+       atscFullRemodulator || atscPilotProjector || ofdmConditioner || !fmHdEligibleStandard) &&
       config.reference.protectionRelativeSteering.empty() &&
       config.reference.commonModeDecorrelation == 0;
     if (config.stages.clutter && residentRequired &&
@@ -870,6 +904,8 @@ struct RadarBank::Context
           (residentAtscRemod && config.atscRemodWhiten) ? config.atscRemodWhiteningReg : 0.05;
         if (residentOfdm)
           frontend.reference.ofdmConditioning = config.ofdmReference;
+        if (residentFmHd)
+          frontend.reference.fmHdConditioning = config.fmHdReference;
         if (config.stages.clutter && config.sparseEcaCd.enabled && !config.arrayReference)
           frontend.sparseEcaCd = config.sparseEcaCd;
         frontend.reference.channels = config.arrayReference ? config.referenceChannels :
@@ -1106,7 +1142,7 @@ struct RadarBank::Context
         config.stages.detection && config.advanced.detectorIntegrationCpis > 1 ? temporalWorkers : 1,
         clutterWorkerSlots});
     directFloatBorrowed = borrowed && !fmReferenceFilter && !atscFullRemodulator &&
-      !ofdmConditioner && !sparseEcaCd &&
+      !ofdmConditioner && !fmHdConditioner && !sparseEcaCd &&
       !config.arrayReference && config.surveillanceChannels.size() == 1;
     if (config.referenceSpectrumBandwidthHz)
       referenceSpectrumAnalyser = std::make_unique<SpectrumAnalyser>(samples,
@@ -1202,7 +1238,7 @@ struct RadarBank::Context
     stages->setBorrowed(borrowed);
     borrowedStages = borrowed;
     directFloatBorrowed = borrowed && !fmReferenceFilter && !atscFullRemodulator &&
-      !ofdmConditioner && !sparseEcaCd &&
+      !ofdmConditioner && !fmHdConditioner && !sparseEcaCd &&
       !config.arrayReference && config.surveillanceChannels.size() == 1;
   }
 
@@ -1545,6 +1581,7 @@ struct RadarBank::Context
     atscPilotProjectionMetrics.reset();
     atscRemodulationMetrics.reset();
     ofdmConditionerMetrics.reset();
+    fmHdConditionerMetrics.reset();
     lastSparseEcaCdMetrics.reset();
     clutterRefGuard.reset();
     lastClutterGuardUsedRaw = false;
@@ -1962,6 +1999,10 @@ struct RadarBank::Context
     if (ofdmConditioner)
       conditioning << ":ofdm=1:ofdmEcaEq=" << config.ofdmReference.equalizeReferenceForEca
                    << ":ofdmBoost=" << config.ofdmReference.maxSpectralBoostDb;
+    if (fmHdConditioner)
+      conditioning << ":fmHd=1:hd=" << config.fmHdReference.hdEnabled
+                   << ":fmHdEca=" << config.fmHdReference.remodulateReferenceForEca
+                   << ":fmHdBoost=" << config.fmHdReference.maxHdBoostDb;
     result.referenceConditioningIdentity = conditioning.str();
     result.referenceGaugeIdentity = "normalized-direct-path-correlation-v1:" + std::to_string(*result.pilotAnchorChannel) + ':' + result.referenceConditioningIdentity;
     if (coherentFusion)
@@ -1996,6 +2037,7 @@ struct RadarBank::Context
     bool useRawClutter = false;
     bool remodApplied = false;
     bool ofdmApplied = false;
+    bool fmHdApplied = false;
     if (atscFullRemodulator)
     {
       const auto remodStart = CostClock::now();
@@ -2030,11 +2072,28 @@ struct RadarBank::Context
           : rawReference;
       }
     }
+    if (!remodApplied && !ofdmApplied && fmHdConditioner)
+    {
+      const auto fmHdStart = CostClock::now();
+      const auto rawView = rawReference->sample_view();
+      ofdmInputScratch.assign(rawView.begin(), rawView.end());
+      auto& ecaOut = conditionedReference.resize_contiguous_for_write(samples);
+      auto& cafOut = projectedReference.resize_contiguous_for_write(samples);
+      fmHdConditionerMetrics = fmHdConditioner->process(ofdmInputScratch, ecaOut, cafOut);
+      inputProcessing.pilotProjectionMs += elapsedMs(fmHdStart);
+      if (fmHdConditionerMetrics->applied)
+      {
+        fmHdApplied = true;
+        selectedReference = config.fmHdReference.remodulateReferenceForEca
+          ? &conditionedReference
+          : rawReference;
+      }
+    }
     IqData* ambiguityReference = remodApplied
       ? (config.atscRemodCafUseRaw ? rawReference : &projectedReference)
-      : (ofdmApplied ? &projectedReference : selectedReference);
+      : ((ofdmApplied || fmHdApplied) ? &projectedReference : selectedReference);
     const auto prepareAmbiguityReference = [&]() -> IqData* {
-      if (!remodApplied && !ofdmApplied && atscPilot && atscPilotProjector)
+      if (!remodApplied && !ofdmApplied && !fmHdApplied && atscPilot && atscPilotProjector)
       {
         const auto projectionStart = CostClock::now();
         const auto& pilot = atscPilot->metrics();
@@ -2789,8 +2848,13 @@ struct RadarBank::Context
           if (!process_loaded_dsp(true))
             throw std::runtime_error("Resident lane CPU startup oracle rejected IQ");
           ArrayReferenceSynthesizer::Metrics dedicated;
-          residentFrontend->checkReference(config.arrayReference ? reference :
-            *ownedChannels[config.referenceChannel], config.arrayReference ?
+          const IqData& expectedResidentRef = config.arrayReference ? reference :
+            ((fmHdConditioner && config.fmHdReference.remodulateReferenceForEca &&
+              fmHdConditionerMetrics && fmHdConditionerMetrics->applied) ||
+             (ofdmConditioner && config.ofdmReference.equalizeReferenceForEca &&
+              ofdmConditionerMetrics && ofdmConditionerMetrics->applied))
+            ? conditionedReference : *ownedChannels[config.referenceChannel];
+          residentFrontend->checkReference(expectedResidentRef, config.arrayReference ?
             stages->reference().get_metrics() : dedicated);
           residentFrontend->checkFiltered(channels);
           residentFrontend->checkMaps(ambiguity);
@@ -2905,6 +2969,7 @@ struct RadarBank::Context
     atscPilotProjectionMetrics.reset();
     atscRemodulationMetrics.reset();
     ofdmConditionerMetrics.reset();
+    fmHdConditionerMetrics.reset();
     lastSparseEcaCdMetrics.reset();
     clutterRefGuard.reset();
     lastClutterGuardUsedRaw = false;

@@ -96,6 +96,24 @@ void validateConfig(const Config& c){
    std::isfinite(o.localMedianBandwidthHz)&&o.localMedianBandwidthHz>0.0,
    "Resident OFDM reference conditioning parameters invalid");
  }
+ if(r.fmHdConditioning.enabled){
+  const auto& fm=r.fmHdConditioning;
+  require(!r.atscPilotAided&&!r.atscRemodulation&&!r.ofdmConditioning.enabled,
+   "Resident FM/HD reference conditioning is mutually exclusive with ATSC and OFDM conditioning");
+  require(r.mode==ReferenceMode::capturedDedicated,
+   "Resident FM/HD reference conditioning requires a dedicated reference channel");
+  require(fm.blockFftSize>=1024u&&fm.blockFftSize<=16384u&&(fm.blockFftSize&(fm.blockFftSize-1u))==0u,
+   "Resident FM/HD blockFftSize must be a power of 2 in [1024, 16384]");
+  require(std::isfinite(fm.analogPassbandHz)&&fm.analogPassbandHz>0.0&&
+   std::isfinite(fm.analogStopbandHz)&&fm.analogStopbandHz>fm.analogPassbandHz&&
+   std::isfinite(fm.softFloorRatio)&&fm.softFloorRatio>=0.001&&fm.softFloorRatio<=0.5&&
+   std::isfinite(fm.maxHdBoostDb)&&fm.maxHdBoostDb>=0.0&&fm.maxHdBoostDb<=12.0&&
+   std::isfinite(fm.hdMinSnrDb)&&fm.hdMinSnrDb>=0.0&&fm.hdMinSnrDb<=40.0&&
+   std::isfinite(fm.hdFlatnessMin)&&fm.hdFlatnessMin>=0.0&&fm.hdFlatnessMin<=1.0&&
+   std::isfinite(fm.hdLocalMedianBandwidthHz)&&fm.hdLocalMedianBandwidthHz>0.0&&
+   std::isfinite(fm.hdPeakRegularization)&&fm.hdPeakRegularization>=0.0,
+   "Resident FM/HD reference conditioning parameters invalid");
+ }
  require((r.mode==ReferenceMode::capturedArray&&r.channels.size()>=2)||
   (r.mode==ReferenceMode::capturedDedicated&&r.channels.size()==1),"Resident reference mode/count invalid");
  require(r.channels.size()<=c.inputChannels&&r.analysisSamples>=64&&r.analysisInterval&&r.powerIterations,"Resident reference configuration invalid");
@@ -179,7 +197,7 @@ void validateConfig(const Config& c){
   "Disabled resident bearing has configuration");
  require(uint64_t(f.manifoldResponses.size())+uint64_t(b.manifoldResponses.size())+
    uint64_t(f.directResponse.size())<=
-  (configBytes-648-768)/sizeof(std::complex<float>),
+  (configBytes-648-896)/sizeof(std::complex<float>),
   "Resident measured manifolds exceed config capacity");
  if(c.slidingEca.enabled){
   c.slidingEca.validate();
@@ -481,8 +499,25 @@ const auto&t=c.tracker;
  for(const auto value:c.fusion.manifoldResponses){w.f32(at,value.real());w.f32(at+4,value.imag());at+=8;}
  for(const auto value:c.bearing.manifoldResponses){w.f32(at,value.real());w.f32(at+4,value.imag());at+=8;}
  for(const auto value:c.fusion.directResponse){w.f32(at,value.real());w.f32(at+4,value.imag());at+=8;}
+ const size_t fmHdOffset=configBytes-896;
  const size_t extOffset=configBytes-768;
- require(at<=extOffset,"Resident extension trailer overlaps measured manifolds");
+ require(at<=fmHdOffset,"Resident FM/HD trailer overlaps measured manifolds");
+ if(r.fmHdConditioning.enabled){
+  const auto& fm=r.fmHdConditioning;
+  const uint32_t fmFlags=(fm.hdEnabled?1u:0u)|(fm.remodulateReferenceForEca?2u:0u);
+  w.u32(fmHdOffset,1u);
+  w.u32(fmHdOffset+4,fmFlags);
+  w.u32(fmHdOffset+8,fm.blockFftSize);
+  w.u32(fmHdOffset+12,0u);
+  w.f64(fmHdOffset+16,fm.analogPassbandHz);
+  w.f64(fmHdOffset+24,fm.analogStopbandHz);
+  w.f64(fmHdOffset+32,fm.softFloorRatio);
+  w.f64(fmHdOffset+40,fm.maxHdBoostDb);
+  w.f64(fmHdOffset+48,fm.hdMinSnrDb);
+  w.f64(fmHdOffset+56,fm.hdFlatnessMin);
+  w.f64(fmHdOffset+64,fm.hdLocalMedianBandwidthHz);
+  w.f64(fmHdOffset+72,fm.hdPeakRegularization);
+ }
  if(r.atscRemodWhiten){
   w.f64(extOffset,r.atscRemodWhiteningReg);
  }
@@ -625,7 +660,7 @@ for(uint32_t i=0;i<bearingChannels;++i)bearing.channelMapping.push_back(r.u32(54
 r.zeros(548+4*bearingChannels,4*(8-bearingChannels));
 const uint32_t manifoldCount=r.u32(580);require(manifoldCount<=127*8,"Resident bearing manifold count invalid");
  c.replay.maxBytes=r.u64(624);c.replay.maxFrames=r.u32(632);
-require(uint64_t(fusionManifoldCount)+manifoldCount+fusionDirectCount<=(configBytes-648-768)/8,
+require(uint64_t(fusionManifoldCount)+manifoldCount+fusionDirectCount<=(configBytes-648-896)/8,
  "Resident measured manifold counts exceed config capacity");
 size_t at=648;c.fusion.manifoldResponses.reserve(fusionManifoldCount);
 for(uint32_t i=0;i<fusionManifoldCount;++i){c.fusion.manifoldResponses.emplace_back(r.f32(at),r.f32(at+4));at+=8;}
@@ -633,11 +668,36 @@ bearing.manifoldResponses.reserve(manifoldCount);
 for(uint32_t i=0;i<manifoldCount;++i){bearing.manifoldResponses.emplace_back(r.f32(at),r.f32(at+4));at+=8;}
 c.fusion.directResponse.reserve(fusionDirectCount);
 for(uint32_t i=0;i<fusionDirectCount;++i){c.fusion.directResponse.emplace_back(r.f32(at),r.f32(at+4));at+=8;}
+ const size_t fmHdOffset=configBytes-896;
  const size_t extOffset=configBytes-768;
  const size_t ecaOffset=configBytes-640;
  const size_t fixedOffset=configBytes-600;
- require(at<=extOffset,"Manifold overlaps extension trailer, Sliding ECA or fixed publication plan");
- r.zeros(at,extOffset-at);at=extOffset;
+ require(at<=fmHdOffset,"Manifold overlaps FM/HD trailer, extension trailer, Sliding ECA or fixed publication plan");
+ r.zeros(at,fmHdOffset-at);at=fmHdOffset;
+ const uint32_t fmHdEnabled=r.u32(at);
+ require(fmHdEnabled<=1u,"Resident FM/HD conditioning boolean invalid");
+ if(fmHdEnabled){
+  auto& fm=c.reference.fmHdConditioning;
+  fm.enabled=true;
+  const uint32_t fmFlags=r.u32(at+4);
+  require((fmFlags&~3u)==0u,"Resident FM/HD flags invalid");
+  fm.hdEnabled=(fmFlags&1u)!=0u;
+  fm.remodulateReferenceForEca=(fmFlags&2u)!=0u;
+  fm.blockFftSize=r.u32(at+8);
+  r.zeros(at+12,4);
+  fm.analogPassbandHz=r.f64(at+16);
+  fm.analogStopbandHz=r.f64(at+24);
+  fm.softFloorRatio=r.f64(at+32);
+  fm.maxHdBoostDb=r.f64(at+40);
+  fm.hdMinSnrDb=r.f64(at+48);
+  fm.hdFlatnessMin=r.f64(at+56);
+  fm.hdLocalMedianBandwidthHz=r.f64(at+64);
+  fm.hdPeakRegularization=r.f64(at+72);
+  r.zeros(at+80,48);
+ }else{
+  r.zeros(at,128);
+ }
+ at=extOffset;
  const uint32_t fixedKind=r.u32(fixedOffset),atscFlags=r.u32(fixedOffset+4);
  const uint32_t allowedFlags=(fixedKind==1u?63u:(fixedKind==2u?(59u|64u|128u):59u))|256u;
  require((atscFlags&~allowedFlags)==0u&&(fixedKind==1u||(atscFlags&4u)==0u),"Resident ATSC projection flag invalid");

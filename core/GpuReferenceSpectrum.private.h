@@ -24,6 +24,30 @@ struct OfdmReferenceConfig {
  }
  bool operator!=(const OfdmReferenceConfig& o)const{return !(*this==o);}
 };
+struct FmHdReferenceConfig {
+ bool enabled=false;
+ uint32_t blockFftSize=4096u;
+ double analogPassbandHz=95000.0;
+ double analogStopbandHz=102000.0;
+ double softFloorRatio=0.05;
+ bool hdEnabled=true;
+ double maxHdBoostDb=6.0;
+ double hdMinSnrDb=6.0;
+ double hdFlatnessMin=0.45;
+ double hdLocalMedianBandwidthHz=10000.0;
+ double hdPeakRegularization=0.05;
+ bool remodulateReferenceForEca=false;
+ bool operator==(const FmHdReferenceConfig& o)const{
+  return enabled==o.enabled&&blockFftSize==o.blockFftSize&&
+   analogPassbandHz==o.analogPassbandHz&&analogStopbandHz==o.analogStopbandHz&&
+   softFloorRatio==o.softFloorRatio&&hdEnabled==o.hdEnabled&&
+   maxHdBoostDb==o.maxHdBoostDb&&hdMinSnrDb==o.hdMinSnrDb&&
+   hdFlatnessMin==o.hdFlatnessMin&&hdLocalMedianBandwidthHz==o.hdLocalMedianBandwidthHz&&
+   hdPeakRegularization==o.hdPeakRegularization&&
+   remodulateReferenceForEca==o.remodulateReferenceForEca;
+ }
+ bool operator!=(const FmHdReferenceConfig& o)const{return !(*this==o);}
+};
 struct ReferenceSpectrumConfig {
  ReferenceMode mode=ReferenceMode::capturedArray;
  std::vector<uint32_t> referenceChannels;
@@ -41,6 +65,7 @@ struct ReferenceSpectrumConfig {
  bool atscRemodWhiten=false;
  double atscRemodWhiteningReg=0.05;
  OfdmReferenceConfig ofdmConditioning{};
+ FmHdReferenceConfig fmHdConditioning{};
 };
 struct ReferenceCheckpoint {
  ReferenceSpectrumConfig config;
@@ -449,7 +474,7 @@ inline std::vector<std::pair<std::string,std::string>> shaderSources(){
  return result;
 }
 inline bool sameConfig(const ReferenceSpectrumConfig& a,const ReferenceSpectrumConfig& b){
- return a.mode==b.mode&&a.atscPilotAided==b.atscPilotAided&&a.atscRemodulation==b.atscRemodulation&&a.atscRemodClutterUseRaw==b.atscRemodClutterUseRaw&&a.atscRemodClutterAuto==b.atscRemodClutterAuto&&a.atscRemodClutterProbePhaseOffset==b.atscRemodClutterProbePhaseOffset&&a.atscRemodBlankSyncs==b.atscRemodBlankSyncs&&a.atscRemodWhiten==b.atscRemodWhiten&&a.atscRemodWhiteningReg==b.atscRemodWhiteningReg&&a.ofdmConditioning==b.ofdmConditioning&&a.referenceChannels==b.referenceChannels&&a.analysisSamples==b.analysisSamples&&
+ return a.mode==b.mode&&a.atscPilotAided==b.atscPilotAided&&a.atscRemodulation==b.atscRemodulation&&a.atscRemodClutterUseRaw==b.atscRemodClutterUseRaw&&a.atscRemodClutterAuto==b.atscRemodClutterAuto&&a.atscRemodClutterProbePhaseOffset==b.atscRemodClutterProbePhaseOffset&&a.atscRemodBlankSyncs==b.atscRemodBlankSyncs&&a.atscRemodWhiten==b.atscRemodWhiten&&a.atscRemodWhiteningReg==b.atscRemodWhiteningReg&&a.ofdmConditioning==b.ofdmConditioning&&a.fmHdConditioning==b.fmHdConditioning&&a.referenceChannels==b.referenceChannels&&a.analysisSamples==b.analysisSamples&&
  a.analysisInterval==b.analysisInterval&&a.powerIterations==b.powerIterations&&a.covarianceSmoothing==b.covarianceSmoothing&&
  a.diagonalLoading==b.diagonalLoading&&a.bandwidthHz==b.bandwidthHz&&a.centreHz==b.centreHz&&a.epoch==b.epoch;
 }
@@ -561,6 +586,7 @@ struct CommandOwner {
 #include "GpuAtscPilot.private.h"
 #include "GpuAtscRemod.private.h"
 #include "GpuOfdmReference.private.h"
+#include "GpuFmHdReference.private.h"
 class Stage {
  std::array<uint32_t,16> evidenceStatus_{};
  Context& context_;
@@ -580,6 +606,7 @@ class Stage {
  std::unique_ptr<AtscPilotStage> atsc_;
  std::unique_ptr<AtscRemodStage> atscRemod_;
  std::unique_ptr<OfdmReferenceStage> ofdm_;
+ std::unique_ptr<FmHdReferenceStage> fmHd_;
  std::unique_ptr<Kernel> anchorPilot_;
  std::unique_ptr<gpu_native::Timestamps> timestamps_;
  CommandOwner commitCommand_; // Freed before kernels/borrowed storage.
@@ -756,6 +783,20 @@ class Stage {
      context_,reference_,samples_,uint32_t(sampleRate_),
      config_.ofdmConditioning,0u,std::move(sharedAtscResult),nullptr);
    }
+  }else if(config_.fmHdConditioning.enabled){
+   if(config_.mode!=ReferenceMode::capturedDedicated||
+      sampleRate_!=std::floor(sampleRate_)||
+      sampleRate_<=0.0||sampleRate_>UINT32_MAX)
+    throw std::invalid_argument("FM/HD reference conditioning requires a bound dedicated source");
+   if(dedicatedZeroCopy_){
+    fmHd_=std::make_unique<FmHdReferenceStage>(
+     context_,*canonical_,samples_,uint32_t(sampleRate_),
+     config_.fmHdConditioning,0u,std::shared_ptr<Buffer>{},&reference_);
+   }else{
+    fmHd_=std::make_unique<FmHdReferenceStage>(
+     context_,reference_,samples_,uint32_t(sampleRate_),
+     config_.fmHdConditioning,0u,std::move(sharedAtscResult),nullptr);
+   }
   }
   if(config_.pilotAnchor!=UINT32_MAX) {
    if(config_.pilotAnchor>=channels_)throw std::invalid_argument("GPU source pilot physical anchor unavailable");
@@ -816,6 +857,7 @@ class Stage {
   }
   if(atsc_)atsc_->append(command);
   if(ofdm_)ofdm_->append(command);
+  if(fmHd_)fmHd_->append(command);
   if(anchorPilot_) {
    const uint32_t groups=samples_<=4096?1u:std::min<uint32_t>(1024u,
      std::min<uint32_t>((samples_+2047u)/2048u,std::max<uint32_t>(1u,uint32_t(work_.bytes/32u))));
@@ -947,11 +989,12 @@ class Stage {
  AtscRemodStage::Stage7GpuTimings lastAtscStage7GpuTimings()const{
   return atscRemod_?atscRemod_->lastStage7GpuTimings():AtscRemodStage::Stage7GpuTimings{};
  }
- Buffer& referenceBuffer(){if(atscRemod_)return atscRemod_->clutterOutputBuffer();if(ofdm_)return ofdm_->clutterOutputBuffer();return (dedicatedZeroCopy_&&canonical_)?*canonical_:reference_;}
+ bool hasConditionedAmbiguityReference()const{return bool(atscRemod_)||bool(atsc_)||bool(ofdm_)||bool(fmHd_);}
+ Buffer& referenceBuffer(){if(atscRemod_)return atscRemod_->clutterOutputBuffer();if(ofdm_)return ofdm_->clutterOutputBuffer();if(fmHd_)return fmHd_->clutterOutputBuffer();return (dedicatedZeroCopy_&&canonical_)?*canonical_:reference_;}
  Buffer& altClutterBuffer(){return atscRemod_->altClutterBuffer();}
  Buffer& atscRawF32Buffer(){return atscRemod_->rawF32Buffer();}
  Buffer* atscState(){if(atscRemod_)return &atscRemod_->stateBuffer();return atsc_?&atsc_->stateBuffer():nullptr;}
- Buffer& ambiguityReferenceBuffer(){if(atscRemod_)return atscRemod_->ambiguityOutputBuffer();if(ofdm_)return ofdm_->ambiguityOutputBuffer();return atsc_?atsc_->resultBuffer():referenceBuffer();}
+ Buffer& ambiguityReferenceBuffer(){if(atscRemod_)return atscRemod_->ambiguityOutputBuffer();if(ofdm_)return ofdm_->ambiguityOutputBuffer();if(fmHd_)return fmHd_->ambiguityOutputBuffer();return atsc_?atsc_->resultBuffer():referenceBuffer();}
  void copySpectrum(ReferenceOutputs out){
   if(productsOnly_)throw std::logic_error("Spectrum output requires the diagnostic reference route");
   outputHost_->invalidate(0,outputHost_->bytes);

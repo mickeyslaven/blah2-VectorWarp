@@ -192,6 +192,7 @@ struct RadarConfig
   clutter::SlidingEcaConfig slidingEca;
   clutter::SparseEcaCdConfig sparseEcaCd{};
   resident::OfdmReferenceConfig ofdmReference{};
+  resident::FmHdReferenceConfig fmHdReference{};
   // When present, saved delay bins describe this reference rate and are
   // projected independently into each lane's output sample rate.
   std::optional<uint32_t> delayReferenceRateHz;

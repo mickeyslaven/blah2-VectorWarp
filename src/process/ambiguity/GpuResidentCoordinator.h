@@ -256,6 +256,15 @@ public:
   privatePositive_=frame>=d.integrationCpis;
   if(privatePositive_){
    startupTarget_->amplitude=startupCalibration_.amplitude(d.integrationCpis,startupGate_);
+   if(c.reference.fmHdConditioning.enabled&&c.sampleRate>0&&
+      c.reference.fmHdConditioning.analogPassbandHz>0){
+    // White-noise startup reference has 0 dB HD-subband SNR, so FM/HD gates HD
+    // off and retains only the +/-analogPassbandHz core; compensate the known
+    // correlation-bandwidth loss only in the private synthesized stimulus.
+    const double kept=std::clamp(
+     (2.0*c.reference.fmHdConditioning.analogPassbandHz)/c.sampleRate,0.0625,1.0);
+    startupTarget_->amplitude/=std::sqrt(kept);
+   }
    if(c.tracker.stationaryClutter&&c.tracker.stationaryMaxDopplerHz==0){
     // All Doppler cells participate in this quarantine configuration. The
     // positive control must move; worst half-bin coherent scalloping is 2/pi

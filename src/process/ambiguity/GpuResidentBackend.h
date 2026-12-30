@@ -107,6 +107,30 @@ struct OfdmReferenceConfig {
  }
  bool operator!=(const OfdmReferenceConfig& o)const{return !(*this==o);}
 };
+struct FmHdReferenceConfig {
+ bool enabled=false;
+ uint32_t blockFftSize=4096u;
+ double analogPassbandHz=95000.0;
+ double analogStopbandHz=102000.0;
+ double softFloorRatio=0.05;
+ bool hdEnabled=true;
+ double maxHdBoostDb=6.0;
+ double hdMinSnrDb=6.0;
+ double hdFlatnessMin=0.45;
+ double hdLocalMedianBandwidthHz=10000.0;
+ double hdPeakRegularization=0.05;
+ bool remodulateReferenceForEca=false;
+ bool operator==(const FmHdReferenceConfig& o)const{
+  return enabled==o.enabled&&blockFftSize==o.blockFftSize&&
+   analogPassbandHz==o.analogPassbandHz&&analogStopbandHz==o.analogStopbandHz&&
+   softFloorRatio==o.softFloorRatio&&hdEnabled==o.hdEnabled&&
+   maxHdBoostDb==o.maxHdBoostDb&&hdMinSnrDb==o.hdMinSnrDb&&
+   hdFlatnessMin==o.hdFlatnessMin&&hdLocalMedianBandwidthHz==o.hdLocalMedianBandwidthHz&&
+   hdPeakRegularization==o.hdPeakRegularization&&
+   remodulateReferenceForEca==o.remodulateReferenceForEca;
+ }
+ bool operator!=(const FmHdReferenceConfig& o)const{return !(*this==o);}
+};
 struct ReferenceConfig {
  std::vector<uint32_t> channels;
  uint32_t analysisSamples=32768,analysisInterval=10,powerIterations=12;
@@ -120,6 +144,7 @@ struct ReferenceConfig {
  bool atscRemodWhiten=false;
  double atscRemodWhiteningReg=0.05;
  OfdmReferenceConfig ofdmConditioning{};
+ FmHdReferenceConfig fmHdConditioning{};
  bool hasAtscConditioning()const{return atscPilotAided||atscRemodulation;}
 };
 enum class FusionMode:uint32_t {noncoherent=0,coherentRegularPolygon=1,
