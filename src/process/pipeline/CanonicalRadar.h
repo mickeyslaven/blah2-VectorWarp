@@ -674,6 +674,24 @@ struct RadarFrame
   std::optional<conditioning::AtscFullRemodulator::Metrics> atscRemodulation;
   bool atscRemodClutterGuardUsedRaw = false;
   std::optional<double> atscRemodClutterDeltaCcrDb;
+  struct FmHdReferenceTelemetry {
+    bool configured = false;
+    std::optional<bool> applied;
+    bool hdEnabled = false;
+    bool hdRateEligible = false;
+    bool remodulateEca = false;
+    uint32_t blockFftSize = 4096;
+    double maxHdBoostDb = 6.0;
+    std::string backend = "none";
+    std::string status = "inactive";
+    bool detailedMetrics = false;
+    uint32_t hdActiveSubbandMask = 0;
+    uint32_t hdActiveSubbands = 0;
+    double analogAmVarBefore = 0.0;
+    double analogAmVarAfter = 0.0;
+    double hdPeakSnrDb = 0.0;
+  };
+  std::optional<FmHdReferenceTelemetry> fmHdReference;
   std::optional<DetectorIntegrationMetrics> detectorIntegration;
   InputProcessingMetrics inputProcessing;
   std::string primaryParityJson;

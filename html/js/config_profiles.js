@@ -35,6 +35,8 @@
   const channelizerStandards = Object.freeze(['AM', 'FM', 'DAB', 'DRM', 'ATSC',
     'ATSC-1.0', 'ATSC-3.0', 'DVB-T', 'DVB-T2', 'DVB-T/T2', 'ISDB-T', 'DTMB', 'CUSTOM']);
   const channelizerPresets = Object.freeze({
+    FM: {occupied_bandwidth_hz: 200000, filter_taps_per_phase: 48},
+    'FM-HD': {occupied_bandwidth_hz: 396000, filter_taps_per_phase: 48},
     ATSC: {occupied_bandwidth_hz: 5380000, filter_taps_per_phase: 64},
     'ATSC-1.0': {occupied_bandwidth_hz: 5380000, filter_taps_per_phase: 64},
     'ATSC-3.0': {occupied_bandwidth_hz: 5832844, filter_taps_per_phase: 128}

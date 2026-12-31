@@ -432,6 +432,40 @@ std::string multi_illuminator_frame_json(
     }
   }
   writer.EndObject();
+  if (frame.fmHdReference)
+  {
+    const auto& fm = *frame.fmHdReference;
+    const char* requestedMode = fm.hdRateEligible ? "fm_hd" : "fm_analog";
+    const char* effectiveMode = "raw_passthrough";
+    if (!fm.applied.has_value())
+      effectiveMode = fm.hdRateEligible ? "fm_hd_gpu_resident" : "fm_analog_gpu_resident";
+    else if (*fm.applied)
+      effectiveMode = (fm.detailedMetrics && fm.hdRateEligible && fm.hdActiveSubbands > 0)
+        ? "fm_hd" : "fm_analog";
+    writer.Key("fm_hd_reference"); writer.StartObject();
+    writer.Key("configured"); writer.Bool(fm.configured);
+    writer.Key("applied");
+    if (fm.applied.has_value()) writer.Bool(*fm.applied); else writer.Null();
+    writer.Key("status"); writer.String(fm.status.c_str());
+    writer.Key("metrics_available"); writer.Bool(fm.detailedMetrics);
+    writer.Key("requested_mode"); writer.String(requestedMode);
+    writer.Key("mode"); writer.String(effectiveMode);
+    writer.Key("hd_enabled"); writer.Bool(fm.hdEnabled);
+    writer.Key("hd_rate_eligible"); writer.Bool(fm.hdRateEligible);
+    writer.Key("remodulate_eca"); writer.Bool(fm.remodulateEca);
+    writer.Key("block_fft_size"); writer.Uint(fm.blockFftSize);
+    writer.Key("max_hd_boost_db"); writer.Double(fm.maxHdBoostDb);
+    writer.Key("backend"); writer.String(fm.backend.c_str());
+    if (fm.detailedMetrics)
+    {
+      writer.Key("hd_subband_mask"); writer.Uint(fm.hdActiveSubbandMask);
+      writer.Key("hd_active_subbands"); writer.Uint(fm.hdActiveSubbands);
+      writer.Key("analog_am_var_before"); writer.Double(fm.analogAmVarBefore);
+      writer.Key("analog_am_var_after"); writer.Double(fm.analogAmVarAfter);
+      writer.Key("hd_peak_snr_db"); writer.Double(fm.hdPeakSnrDb);
+    }
+    writer.EndObject();
+  }
   writer.Key("input_processing"); frame.inputProcessing.writeJson(writer);
   const auto writeAcceleration = [&](const char* key,
       const blah2::AccelerationStatus& status, bool gpu, bool cpu) {

@@ -700,7 +700,8 @@ struct RadarBank::Context
     }
     const bool fmHdEligibleStandard = definition.standard.empty() ||
       definition.standard == "FM" || definition.standard == "HD-Radio" ||
-      definition.standard == "FM-HD" || definition.standard == "custom";
+      definition.standard == "FM-HD" || definition.standard == "CUSTOM" ||
+      definition.standard == "custom";
     const bool fmQualityFilterActive =
       config.experimentalFmReferenceQualityFilter && definition.standard == "FM";
     if (config.fmHdReference.enabled && fmHdEligibleStandard && !config.arrayReference &&
@@ -2848,14 +2849,13 @@ struct RadarBank::Context
           if (!process_loaded_dsp(true))
             throw std::runtime_error("Resident lane CPU startup oracle rejected IQ");
           ArrayReferenceSynthesizer::Metrics dedicated;
-          const IqData& expectedResidentRef = config.arrayReference ? reference :
-            ((fmHdConditioner && config.fmHdReference.remodulateReferenceForEca &&
-              fmHdConditionerMetrics && fmHdConditionerMetrics->applied) ||
-             (ofdmConditioner && config.ofdmReference.equalizeReferenceForEca &&
-              ofdmConditionerMetrics && ofdmConditionerMetrics->applied))
-            ? conditionedReference : *ownedChannels[config.referenceChannel];
-          residentFrontend->checkReference(expectedResidentRef, config.arrayReference ?
-            stages->reference().get_metrics() : dedicated);
+          residentFrontend->checkReference(config.arrayReference ? reference :
+            (((fmHdConditioner && config.fmHdReference.remodulateReferenceForEca &&
+               fmHdConditionerMetrics && fmHdConditionerMetrics->applied) ||
+              (ofdmConditioner && config.ofdmReference.equalizeReferenceForEca &&
+               ofdmConditionerMetrics && ofdmConditionerMetrics->applied))
+             ? conditionedReference : *ownedChannels[config.referenceChannel]),
+            config.arrayReference ? stages->reference().get_metrics() : dedicated);
           residentFrontend->checkFiltered(channels);
           residentFrontend->checkMaps(ambiguity);
           const auto& output = residentFrontend->prepared();
@@ -3574,6 +3574,53 @@ struct RadarBank::Context
         atscPilotProjectionMetrics->applied ? "pilot_aided" : "raw";
       result.atscReferenceReason = atscPilotProjectionMetrics ?
         atscPilotProjectionMetrics->reason : "pilot_not_observed";
+    }
+    if (fmHdConditioner)
+    {
+      RadarFrame::FmHdReferenceTelemetry fmTelemetry;
+      fmTelemetry.configured = true;
+      fmTelemetry.hdEnabled = config.fmHdReference.hdEnabled;
+      fmTelemetry.hdRateEligible = config.fmHdReference.hdEnabled && definition.outputRateHz >= 400000u;
+      fmTelemetry.remodulateEca = config.fmHdReference.remodulateReferenceForEca;
+      fmTelemetry.blockFftSize = config.fmHdReference.blockFftSize;
+      fmTelemetry.maxHdBoostDb = config.fmHdReference.maxHdBoostDb;
+      if (residentExecuted && residentConfiguration &&
+          residentConfiguration->reference.fmHdConditioning.enabled)
+      {
+        fmTelemetry.applied = std::nullopt;
+        fmTelemetry.backend = "gpu-resident";
+        fmTelemetry.status = "gpu_resident_unverified";
+      }
+      else if (fmHdConditionerMetrics)
+      {
+        fmTelemetry.applied = fmHdConditionerMetrics->applied;
+        fmTelemetry.backend = "cpu";
+        fmTelemetry.status = fmHdConditionerMetrics->applied ? "applied" : "passthrough";
+        fmTelemetry.detailedMetrics = true;
+        fmTelemetry.hdActiveSubbandMask = fmHdConditionerMetrics->activeSubbandMask;
+        uint32_t activeCount = 0;
+        double peakSnr = -100.0;
+        for (uint32_t b = 0; b < conditioning::FmHdReferenceConditioner::kNumHdSubbands; ++b)
+        {
+          if (fmHdConditionerMetrics->activeSubbandMask & (1u << b))
+          {
+            ++activeCount;
+            peakSnr = std::max(peakSnr, fmHdConditionerMetrics->subbandSnrDb[b]);
+          }
+        }
+        fmTelemetry.hdActiveSubbands = activeCount;
+        fmTelemetry.analogAmVarBefore = fmHdConditionerMetrics->analogEnvelopeVarianceBefore;
+        fmTelemetry.analogAmVarAfter = fmHdConditionerMetrics->analogEnvelopeVarianceAfter;
+        fmTelemetry.hdPeakSnrDb = activeCount > 0 ? peakSnr : 0.0;
+      }
+      else
+      {
+        fmTelemetry.applied = false;
+        fmTelemetry.backend = "none";
+        fmTelemetry.status = "inactive";
+      }
+      result.fmHdReference = std::move(fmTelemetry);
+      fmHdConditionerMetrics.reset();
     }
     result.trackerMinimumSnrDb = config.trackerMinimumSnrDb;
     result.trackerMinimumSnrOverridden =

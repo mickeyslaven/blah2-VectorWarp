@@ -92,6 +92,7 @@ const ILLUMINATOR_SELECTION_KEY = 'vectorwarp-selected-illuminator-v1';
 let illuminatorContextPromise = null;
 let illuminatorContext = {enabled: false, id: null, item: null, illuminators: []};
 let illuminatorContextRetryTimer = null;
+let updateIlluminatorReferenceStatus = null;
 
 function illuminatorDisplayScope() {
   if (typeof document === 'undefined' || typeof window === 'undefined') return 'selected';
@@ -382,6 +383,27 @@ async function initializeIlluminatorDisplay() {
   const referenceStatus = document.createElement('small');
   referenceStatus.className = 'atsc-reference-status';
   const renderReferenceStatus = item => {
+    const fm = item?.fm_hd_reference;
+    if (fm?.configured) {
+      referenceStatus.hidden = false;
+      const ecaLabel = fm.remodulate_eca ? 'conditioned ECA' : 'raw clutter cancellation';
+      if (fm.applied === false) {
+        referenceStatus.textContent = 'FM/HD reference passthrough · raw reference';
+      } else if (fm.applied === null || fm.applied === undefined) {
+        const stageLabel = fm.requested_mode === 'fm_hd' || fm.hd_rate_eligible ?
+          'FM + NRSC-5 HD Radio stage' : 'Analog FM stage';
+        referenceStatus.textContent = `${stageLabel} (GPU-resident) · ${ecaLabel}`;
+      } else if (fm.mode === 'fm_hd') {
+        const subbands = Number.isInteger(fm.hd_active_subbands) ?
+          ` (${fm.hd_active_subbands}/6 HD subbands)` : '';
+        referenceStatus.textContent = `FM + NRSC-5 HD Radio active${subbands} · ${ecaLabel}`;
+      } else if (fm.hd_rate_eligible && fm.hd_active_subbands === 0) {
+        referenceStatus.textContent = `Analog FM active (0/6 HD subbands detected) · ${ecaLabel}`;
+      } else {
+        referenceStatus.textContent = `Analog FM constant-envelope active · ${ecaLabel}`;
+      }
+      return;
+    }
     if (!['ATSC', 'ATSC-1.0', 'ATSC-3.0'].includes(item?.standard) ||
         (item.atsc_reference_mode || 'automatic') === 'raw') {
       referenceStatus.textContent = '';
@@ -403,6 +425,23 @@ async function initializeIlluminatorDisplay() {
         `ATSC pilot ${pilotCandidate === true ? 'candidate rejected' : 'not qualified'} · raw reference` :
         `ATSC pilot unavailable${metric.fallback_reason || metric.reason ?
           ` (${humanizeToken(metric.fallback_reason || metric.reason)})` : ''} · raw reference`;
+  };
+  updateIlluminatorReferenceStatus = laneHealth => {
+    if (!Array.isArray(laneHealth) || !laneHealth.length || selectedNode() !== 'local') return;
+    for (const lane of laneHealth) {
+      if (!lane?.id) continue;
+      const entry = illuminatorContext.illuminators.find(candidate => candidate.id === lane.id);
+      if (entry) {
+        if (lane.atsc_reference !== undefined) entry.atsc_reference = lane.atsc_reference;
+        if (lane.fm_hd_reference !== undefined) entry.fm_hd_reference = lane.fm_hd_reference;
+      }
+      if (illuminatorContext.item?.id === lane.id) {
+        if (lane.atsc_reference !== undefined) illuminatorContext.item.atsc_reference = lane.atsc_reference;
+        if (lane.fm_hd_reference !== undefined) illuminatorContext.item.fm_hd_reference = lane.fm_hd_reference;
+      }
+    }
+    if (previousSelection !== '__all__' && previousSelection !== '__fusion__' && illuminatorContext.item)
+      renderReferenceStatus(illuminatorContext.item);
   };
   if (aggregateSelected) referenceStatus.hidden = true;
   else renderReferenceStatus(context.item);
@@ -1537,6 +1576,7 @@ async function refreshLiveStatus() {
     const status = await response.json();
     showConfigMigrations(status.configMigrations, false, status);
     renderReceiverHealth(status);
+    updateIlluminatorReferenceStatus?.(status.laneHealth);
     const processor = status.processorFresh ? status.processor : null;
     renderReplayTransport(processor);
     const replay = processor?.input === 'replay' ? processor : null;

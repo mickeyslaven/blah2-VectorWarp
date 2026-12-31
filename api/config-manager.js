@@ -1589,7 +1589,7 @@ function validateConfig(config, baseline = null, options = {}) {
     const laneArray = capabilities.referenceMode === 'array_eigenbeam' && !hasRoles &&
       lane.input_role_mode !== 'automatic';
     const std = lane.standard ?? '';
-    const fmStd = std === '' || std === 'FM' || std === 'HD-Radio' || std === 'FM-HD' || std === 'custom';
+    const fmStd = std === '' || std === 'FM' || std === 'HD-Radio' || std === 'FM-HD' || std === 'CUSTOM' || std === 'custom';
     const fmQual = std === 'FM' && multiIlluminator?.experimental_fm_reference_quality_filter === true;
     return !laneArray && fmStd && !fmQual && clutter.ofdm_reference?.enable !== true;
   };

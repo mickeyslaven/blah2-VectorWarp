@@ -257,6 +257,7 @@ public:
   if(privatePositive_){
    startupTarget_->amplitude=startupCalibration_.amplitude(d.integrationCpis,startupGate_);
    if(c.reference.fmHdConditioning.enabled&&c.sampleRate>0&&
+      (c.reference.fmHdConditioning.hdEnabled||c.sampleRate>220000)&&
       c.reference.fmHdConditioning.analogPassbandHz>0){
     // White-noise startup reference has 0 dB HD-subband SNR, so FM/HD gates HD
     // off and retains only the +/-analogPassbandHz core; compensate the known
