@@ -1491,7 +1491,7 @@ private:
    }
    std::shared_ptr<Buffer> sharedAtsc;
    std::shared_ptr<gpu_reference::AtscRemodStage::SharedScratch> sharedRemodScratch;
-   if(owner.sharedPool_&&(config.reference.atscPilotAided||config.reference.atscRemodulation||config.reference.ofdmConditioning.enabled)){
+   if(owner.sharedPool_&&(config.reference.atscPilotAided||config.reference.atscRemodulation||config.reference.ofdmConditioning.enabled||config.reference.fmHdConditioning.enabled)){
     const bool zeroCopyDed=bool(owner.canonical_)&&config.reference.mode==ReferenceMode::capturedDedicated&&
      !config.reference.referenceChannels.empty()&&config.reference.referenceChannels.front()==0u;
     if(!zeroCopyDed)

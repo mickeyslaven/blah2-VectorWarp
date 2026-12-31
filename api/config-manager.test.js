@@ -1384,6 +1384,39 @@ for (const base of [coherentFusion, coherentLanes, residentSnapshotReplay]) {
       mutate(invalid);
       assert.equal(validateConfig(invalid).valid, false, 'invalid DSP clutter/reference config must fail closed');
     }
+
+    const fmHdValid = configurationForReceiver('Usrp');
+    fmHdValid.process.clutter.fm_hd_reference = {
+      enable: true,
+      block_fft_size: 4096,
+      analog_passband_hz: 95000,
+      analog_stopband_hz: 102000,
+      soft_floor_ratio: 0.05,
+      hd_enable: true,
+      max_hd_boost_db: 6.0,
+      hd_min_snr_db: 6.0,
+      hd_flatness_min: 0.45,
+      hd_local_median_bandwidth_hz: 10000,
+      hd_peak_regularization: 0.05,
+      remodulate_reference_for_eca: false
+    };
+    const fmHdRes = validateConfig(fmHdValid);
+    assert.equal(fmHdRes.valid, true, `FM/HD reference config: ${fmHdRes.errors.join('; ')}`);
+    for (const mutate of [
+      v => { v.process.clutter.fm_hd_reference = []; },
+      v => { v.process.clutter.fm_hd_reference.enable = 'true'; },
+      v => { v.process.clutter.fm_hd_reference.block_fft_size = 1000; },
+      v => { v.process.clutter.fm_hd_reference.analog_stopband_hz = 90000; },
+      v => { v.process.clutter.fm_hd_reference.soft_floor_ratio = 0.0; },
+      v => { v.process.clutter.fm_hd_reference.max_hd_boost_db = 15; },
+      v => { v.process.clutter.fm_hd_reference.hd_flatness_min = 1.5; },
+      v => { v.process.clutter.ofdm_reference = { enable: true }; },
+      v => { v.process.clutter.fm_hd_reference.unknown = true; }
+    ]) {
+      const invalid = clone(fmHdValid);
+      mutate(invalid);
+      assert.equal(validateConfig(invalid).valid, false, 'invalid FM/HD reference config must fail closed');
+    }
     // Sliding ECA notices: array_eigenbeam skip notice + CA-CFAR overlap notice, plus dormant subfield gating.
     const arrayEca = clone(mcValid);
     arrayEca.process.clutter.sliding_eca = {enable: true, min_lag: -4, max_lag: 4, window_ms: 25, step_ms: 2.5, diagonal_loading: 0.001};

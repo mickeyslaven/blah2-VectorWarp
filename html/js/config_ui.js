@@ -214,6 +214,7 @@ function renderClutterSettings() {
   const extraClutterKeys = ['atsc_remod_clutter_reference', 'atsc_remod_blank_syncs',
     'atsc_remod_whiten', 'atsc_remod_whitening_reg'];
   const hasAdvancedClutter = clutter.sparse_eca_cd !== undefined || clutter.ofdm_reference !== undefined ||
+    clutter.fm_hd_reference !== undefined ||
     extraClutterKeys.some(key => clutter[key] !== undefined);
   if (hasAdvancedClutter) {
     const {details: advDetails, fields: advFields} = compositeTuning('Advanced clutter & waveform conditioning');
@@ -223,6 +224,8 @@ function renderClutterSettings() {
       advFields.appendChild(group('sparse_eca_cd', clutter.sparse_eca_cd, ['process', 'clutter'], false));
     if (clutter.ofdm_reference && typeof clutter.ofdm_reference === 'object')
       advFields.appendChild(group('ofdm_reference', clutter.ofdm_reference, ['process', 'clutter'], false));
+    if (clutter.fm_hd_reference && typeof clutter.fm_hd_reference === 'object')
+      advFields.appendChild(group('fm_hd_reference', clutter.fm_hd_reference, ['process', 'clutter'], false));
     body.appendChild(advDetails);
   }
   return details;
@@ -1608,7 +1611,57 @@ function illuminatorListInput(value, path) {
       standard.dataset.laneField = 'standard';
       standard.title = 'Changing the standard preserves every bandwidth, rate, filter and reference setting. Review the explicit waveform width; no regional channel plan is inferred.';
       standardLabel.appendChild(standard); card.appendChild(standardLabel);
-      if (configProfiles.channelizerPresets[item.standard]) {
+      if (item.standard === 'FM') {
+        const captureFs = Number(activeConfig?.capture?.replay?.state === true ?
+          activeConfig.capture.replay.sample_rate_hz ?? activeConfig.capture.fs : activeConfig?.capture?.fs);
+        const pickValidRate = (minExclusiveHz, preferredRateHz) => {
+          if (Number.isSafeInteger(captureFs) && captureFs > minExclusiveHz) {
+            if (captureFs % preferredRateHz === 0 && preferredRateHz > minExclusiveHz)
+              return preferredRateHz;
+            let best = null;
+            let bestDist = Infinity;
+            const maxDivisor = Math.floor(captureFs / (minExclusiveHz + 1));
+            for (let d = 1; d <= maxDivisor; d += 1) {
+              if (captureFs % d === 0) {
+                const candidate = captureFs / d;
+                const dist = Math.abs(candidate - preferredRateHz);
+                if (candidate > minExclusiveHz && dist < bestDist) {
+                  best = candidate;
+                  bestDist = dist;
+                }
+              }
+            }
+            return best;
+          }
+          const currentRate = Number(item.output_sample_rate_hz);
+          return Number.isFinite(currentRate) && currentRate > minExclusiveHz ? currentRate : null;
+        };
+        const addFmPreset = (key, label, preferredRateHz) => {
+          const presetSpec = configProfiles.channelizerPresets[key];
+          const minRateHz = key === 'FM-HD' ? 400000 : presetSpec.occupied_bandwidth_hz;
+          const targetRateHz = pickValidRate(minRateHz - (key === 'FM-HD' ? 1 : 0), preferredRateHz);
+          const preset = document.createElement('button');
+          preset.type = 'button'; preset.className = 'button-secondary';
+          preset.dataset.channelizerPreset = key;
+          preset.textContent = label;
+          if (!targetRateHz) {
+            preset.disabled = true;
+            preset.title = key === 'FM-HD' ?
+              'Requires a capture sample rate >= 400 kHz with an integer divisor above 396 kHz.' :
+              'Requires a capture sample rate with an integer divisor above 200 kHz.';
+          } else {
+            preset.title = `Sets ${presetSpec.occupied_bandwidth_hz / 1000} kHz width, ${presetSpec.filter_taps_per_phase} taps/phase, and ${targetRateHz / 1000} kHz lane rate.`;
+          }
+          preset.addEventListener('click', () => {
+            if (!targetRateHz) return;
+            Object.assign(item, presetSpec, {output_sample_rate_hz: targetRateHz});
+            commit(); renderEditor();
+          });
+          card.appendChild(preset);
+        };
+        addFmPreset('FM', 'Apply 200 kHz Analog FM width + 48 taps', 250000);
+        addFmPreset('FM-HD', 'Apply 396 kHz US FM + NRSC-5 HD Radio width + 48 taps', 500000);
+      } else if (configProfiles.channelizerPresets[item.standard]) {
         const preset = document.createElement('button');
         preset.type = 'button'; preset.className = 'button-secondary';
         preset.dataset.channelizerPreset = item.standard;
@@ -1637,7 +1690,7 @@ function illuminatorListInput(value, path) {
       const remodBandwidthOk = Number.isFinite(laneRateHz) && laneRateHz >= 6000000;
       atscReferenceMode.dataset.laneField = 'atsc_reference_mode';
       const arrayReference = processingControlCapabilities().topology.referenceMode === 'array_eigenbeam' &&
-        !Number.isInteger(item.reference_channel);
+        !Number.isInteger(item.reference_channel) && item.input_role_mode !== 'automatic';
       atscReferenceMode.title = atsc1 ?
         (remodBandwidthOk ?
           'Pilot suppression removes the ATSC 1.0 pilot tone. Full demod/remod equalizes multipath/ghosts, decodes 8-VSB + RS(207,187), and reconstructs a clean reference (fails closed to pilot/raw).' :
@@ -1651,6 +1704,51 @@ function illuminatorListInput(value, path) {
       atscReferenceLabel.appendChild(atscReferenceMode); card.appendChild(atscReferenceLabel);
       const referenceHelp = document.createElement('p'); referenceHelp.className = 'config-field-help';
       referenceHelp.textContent = atscReferenceMode.title; card.appendChild(referenceHelp);
+      if (item.standard === 'FM') {
+        const fmCfg = activeConfig?.process?.clutter?.fm_hd_reference || {};
+        const currentFmMode = !arrayReference && fmCfg.enable === true ?
+          (fmCfg.hd_enable === false ? 'fm_analog' : 'fm_hd') : 'raw';
+        const hdRateOk = Number.isFinite(laneRateHz) && laneRateHz >= 400000;
+        const hdWidthOk = Number(item.occupied_bandwidth_hz || 0) >= 380000;
+        const fmReferenceLabel = document.createElement('label');
+        fmReferenceLabel.textContent = 'FM / HD Radio reference conditioning (all FM lanes)';
+        const fmReferenceMode = selectInput([
+          {value: 'raw', label: 'Raw physical reference'},
+          {value: 'fm_analog', label: 'Analog FM constant-envelope (±100 kHz)'},
+          {value: 'fm_hd', label: 'FM + NRSC-5 HD Radio (analog + 6-subband OFDM)'}
+        ], currentFmMode, selected => {
+          applyComposite(() => {
+            const clutterCfg = activeConfig.process.clutter || (activeConfig.process.clutter = {});
+            const prevFm = clutterCfg.fm_hd_reference;
+            if (selected === 'raw') {
+              const extraKeys = prevFm && typeof prevFm === 'object' ?
+                Object.keys(prevFm).filter(k => k !== 'enable' && k !== 'hd_enable') : [];
+              if (!prevFm || extraKeys.length === 0) delete clutterCfg.fm_hd_reference;
+              else clutterCfg.fm_hd_reference = {...prevFm, enable: false};
+            } else {
+              clutterCfg.fm_hd_reference = {...(prevFm || {}), enable: true, hd_enable: selected === 'fm_hd'};
+              const hasOtherOfdmLane = (activeConfig?.process?.multi_illuminator?.illuminators || [])
+                .some(lane => lane?.enabled === true && ['DAB', 'DVB-T', 'DVB-T2', 'DVB-T/T2', 'ATSC-3.0', 'OFDM'].includes(lane.standard));
+              if (clutterCfg.ofdm_reference?.enable === true && !hasOtherOfdmLane)
+                clutterCfg.ofdm_reference = {...clutterCfg.ofdm_reference, enable: false};
+            }
+          });
+          renderEditor();
+        });
+        fmReferenceMode.dataset.laneField = 'fm_hd_reference_mode';
+        const fmHelpText = arrayReference ?
+          'FM/HD conditioning requires a dedicated reference channel (inactive while this lane inherits array-eigenbeam mode).' :
+          (hdRateOk && hdWidthOk ?
+            'Global FM/HD setting for dedicated FM lanes: constant-envelope FM limiting strips AM noise/AGC ripple; NRSC-5 HD Radio whitening equalizes all 6 OFDM sidebands (±101.7–198.4 kHz) while keeping ECA clutter cancellation raw.' :
+            'Global FM/HD setting for dedicated FM lanes: analog FM mode works at 250 kHz; NRSC-5 HD Radio OFDM sidebands require >= 400 kHz lane sample rate and 396 kHz occupied width (use the FM + HD Radio preset above).');
+        fmReferenceMode.title = fmHelpText;
+        for (const option of fmReferenceMode.options) {
+          if (option.value !== 'raw') option.disabled = arrayReference;
+        }
+        fmReferenceLabel.appendChild(fmReferenceMode); card.appendChild(fmReferenceLabel);
+        const fmHelp = document.createElement('p'); fmHelp.className = 'config-field-help';
+        fmHelp.textContent = fmHelpText; card.appendChild(fmHelp);
+      }
       const inputRoleLabel = document.createElement('label');
       inputRoleLabel.textContent = 'Reference input for this RF channel';
       const topology = processingControlCapabilities().topology;

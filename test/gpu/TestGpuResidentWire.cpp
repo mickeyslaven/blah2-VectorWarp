@@ -994,6 +994,59 @@ void extensionTrailerCases(){
   comboDec.sparseEcaCd==combo.sparseEcaCd&&comboDec.slidingEca==combo.slidingEca&&
   encodeConfig(comboDec)==comboEnc,"Combined OFDM + Sparse ECA-CD + Sliding ECA did not round trip");
 
+ // 4b. FM/HD reference conditioning round-trip, mutual exclusivity, padding guards, and combo.
+ const size_t fmHdOffset=configBytes-896;
+ auto fmHd=base;
+ fmHd.reference.fmHdConditioning.enabled=true;
+ fmHd.reference.fmHdConditioning.blockFftSize=4096u;
+ fmHd.reference.fmHdConditioning.analogPassbandHz=94000.0;
+ fmHd.reference.fmHdConditioning.analogStopbandHz=103000.0;
+ fmHd.reference.fmHdConditioning.softFloorRatio=0.06;
+ fmHd.reference.fmHdConditioning.hdEnabled=true;
+ fmHd.reference.fmHdConditioning.maxHdBoostDb=5.5;
+ fmHd.reference.fmHdConditioning.hdMinSnrDb=7.0;
+ fmHd.reference.fmHdConditioning.hdFlatnessMin=0.48;
+ fmHd.reference.fmHdConditioning.hdLocalMedianBandwidthHz=12000.0;
+ fmHd.reference.fmHdConditioning.hdPeakRegularization=0.04;
+ fmHd.reference.fmHdConditioning.remodulateReferenceForEca=true;
+ const auto fmHdEnc=encodeConfig(fmHd);
+ const auto fmHdDec=decodeConfig(bytes(fmHdEnc),bytes(d),bytes(dop));
+ check(fmHdDec.reference.fmHdConditioning==fmHd.reference.fmHdConditioning&&
+  encodeConfig(fmHdDec)==fmHdEnc&&wire::configHash(fmHd)!=wire::configHash(base),
+  "FM/HD reference conditioning did not round trip or bind identity");
+ auto badFmHd=fmHd;badFmHd.reference.atscPilotAided=true;
+ reject([&]{validateConfig(badFmHd);},"FM/HD + ATSC pilot mutually exclusive violation admitted");
+ badFmHd=fmHd;badFmHd.reference.atscRemodulation=true;
+ reject([&]{validateConfig(badFmHd);},"FM/HD + ATSC remod mutually exclusive violation admitted");
+ badFmHd=fmHd;badFmHd.reference.ofdmConditioning.enabled=true;
+ reject([&]{validateConfig(badFmHd);},"FM/HD + OFDM mutually exclusive violation admitted");
+ badFmHd=fmHd;badFmHd.reference.fmHdConditioning.blockFftSize=512u;
+ reject([&]{validateConfig(badFmHd);},"FM/HD blockFftSize < 1024 admitted");
+ badFmHd=fmHd;badFmHd.reference.fmHdConditioning.blockFftSize=32768u;
+ reject([&]{validateConfig(badFmHd);},"FM/HD blockFftSize > 16384 admitted");
+ badFmHd=fmHd;badFmHd.reference.fmHdConditioning.maxHdBoostDb=15.0;
+ reject([&]{validateConfig(badFmHd);},"FM/HD maxHdBoostDb > 12 admitted");
+ auto arrFmHd=config();arrFmHd.reference.fmHdConditioning.enabled=true;
+ reject([&]{validateConfig(arrFmHd);},"FM/HD conditioning admitted on array reference");
+ {
+  auto corrupt=fmHdEnc;wire::Writer{{corrupt.data(),corrupt.size()}}.u32(fmHdOffset+4,4u);
+  reject([&]{decodeConfig(bytes(corrupt),bytes(d),bytes(dop));},"Invalid FM/HD flags accepted");
+  corrupt=fmHdEnc;wire::Writer{{corrupt.data(),corrupt.size()}}.u32(fmHdOffset+12,1u);
+  reject([&]{decodeConfig(bytes(corrupt),bytes(d),bytes(dop));},"Nonzero FM/HD padding accepted");
+  corrupt=fmHdEnc;wire::Writer{{corrupt.data(),corrupt.size()}}.u32(fmHdOffset+80,1u);
+  reject([&]{decodeConfig(bytes(corrupt),bytes(d),bytes(dop));},"Nonzero FM/HD reserved tail accepted");
+  corrupt=encodeConfig(base);wire::Writer{{corrupt.data(),corrupt.size()}}.u32(fmHdOffset+8,4096u);
+  reject([&]{decodeConfig(bytes(corrupt),bytes(d),bytes(dop));},"Nonzero disabled FM/HD payload accepted");
+ }
+ auto fmCombo=fmHd;
+ fmCombo.sparseEcaCd=sparse.sparseEcaCd;
+ fmCombo.slidingEca.enabled=true;
+ const auto fmComboEnc=encodeConfig(fmCombo);
+ const auto fmComboDec=decodeConfig(bytes(fmComboEnc),bytes(d),bytes(dop));
+ check(fmComboDec.reference.fmHdConditioning==fmCombo.reference.fmHdConditioning&&
+  fmComboDec.sparseEcaCd==fmCombo.sparseEcaCd&&fmComboDec.slidingEca==fmCombo.slidingEca&&
+  encodeConfig(fmComboDec)==fmComboEnc,"Combined FM/HD + Sparse ECA-CD + Sliding ECA did not round trip");
+
  // 5. Non-canonical (!coherent.enabled) ATSC remodulation (+ blankSyncs + whiten + Sparse ECA-CD)
  //    and ATSC pilot-aided validation, config round-trip, and Section::metrics layout/decoding.
  auto ncBase=base;

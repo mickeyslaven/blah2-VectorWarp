@@ -27,7 +27,7 @@ same illuminator.
 | Illuminator | Current backend | Maturity | Live selectable |
 |---|---|---:|---:|
 | Any / custom | Raw coherent IQ | Stable | Yes |
-| FM | Opt-in reference quality filtering (`experimental_fm_reference_quality_filter`) on channelized FM lanes; full modulation-aware regeneration not implemented | Experimental | Yes (opt-in) |
+| FM / HD Radio (NRSC-5) | Live WBFM constant-envelope conditioning (`±100 kHz`) and 6-subband NRSC-5 MP1/MP2/MP3 OFDM sideband equalization (`process.clutter.fm_hd_reference`) on CPU and Vulkan `gpu-resident` with one-click UI presets (`FM` / `FM-HD`), `fm-hd-us` survey band plan, and multi-illuminator `fm_hd_reference` telemetry (full per-frame subband/AM metrics on CPU; stage-active status without scalar readback on Vulkan `gpu-resident`); legacy `experimental_fm_reference_quality_filter` retained | Live supported (CPU + GPU) | Yes |
 | ATSC 1.0 8-VSB | Live `pilot_aided` (default under `automatic`) and full 8-VSB `atsc_remodulation` (`atsc_remod`, `output_sample_rate_hz >= 6 MHz`, with `AtscClutterReferenceGuard`, optional sync blanking, and whitening) on CPU and Vulkan GPU | Live supported | Yes |
 | ATSC 3.0 / wideband OFDM | Standards-specific ATSC 3.0 bootstrap/L1/PLP decoding was removed after losing to raw control (`effective_mode: raw`, `reason: atsc3_reconstruction_not_qualified`); opt-in modulation-agnostic OFDM reference conditioning (`process.clutter.ofdm_reference`) is live-available on CPU and Vulkan GPU | ATSC 3.0 synthesis rejected; OFDM conditioning opt-in | Raw (ATSC 3.0 mode) / Yes (opt-in OFDM conditioning) |
 | DAB | OFDM null-symbol/PRS timing and decision-directed regeneration | Experimental, not implemented | No |

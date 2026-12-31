@@ -10,6 +10,9 @@ const plans = bandPlans();
 assert.equal(plans['fm-us'].candidates.length, 100);
 assert.equal(plans['fm-us'].candidates[0].frequency_hz, 88100000);
 assert.equal(plans['fm-us'].candidates.at(-1).frequency_hz, 107900000);
+assert.equal(plans['fm-hd-us'].standard, 'FM');
+assert.equal(plans['fm-hd-us'].occupied_bandwidth_hz, 396000);
+assert.equal(plans['fm-hd-us'].candidates.length, 100);
 assert.equal(plans['dab-band-iii'].candidates.find(item => item.id === '12D').frequency_hz, 229072000);
 assert.equal(plans['atsc-us-uhf'].candidates.length, 23);
 assert.deepEqual([plans['atsc-us-uhf'].candidates[0], plans['atsc-us-uhf'].candidates.at(-1)],

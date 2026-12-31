@@ -933,6 +933,7 @@ app.get('/api/illuminators/live', (req, res) => {
           (['ATSC', 'ATSC-1.0', 'ATSC-3.0'].includes(item.standard) ?
             'automatic' : 'raw'),
         atsc_reference: live?.atsc_reference ?? null,
+        fm_hd_reference: live?.fm_hd_reference ?? null,
         input_processing: live?.input_processing ?? null,
         acceleration: live?.acceleration ?? null,
         clutter_acceleration: live?.clutterAcceleration ?? null,
@@ -1459,8 +1460,10 @@ app.get('/api/system/status', async (req, res) => {
     const explicitState = typeof lane?.healthState === 'string' && lane.healthState ? lane.healthState : null;
     const healthState = explicitState || (hasLastCpi && !lastAccepted ?
       (consecutiveFaults >= 3 ? 'isolated' : 'degraded') : 'nominal');
+    const id = String(lane?.id || '');
+    const liveLane = id ? illuminatorFrames.latest(id) : null;
     return {
-      id: String(lane?.id || ''),
+      id,
       frequencyHz: Number(lane?.frequencyHz || 0),
       healthState,
       consecutiveFaults,
@@ -1472,7 +1475,9 @@ app.get('/api/system/status', async (req, res) => {
       recoveryCount: Number(lane?.recoveryCount || 0),
       lastFaultTimestampMs: Number(lane?.lastFaultTimestampMs || 0),
       lastRecoveryTimestampMs: Number(lane?.lastRecoveryTimestampMs || 0),
-      lastRecoveredReason: typeof lane?.lastRecoveredReason === 'string' ? lane.lastRecoveredReason : ''
+      lastRecoveredReason: typeof lane?.lastRecoveredReason === 'string' ? lane.lastRecoveredReason : '',
+      atsc_reference: liveLane?.atsc_reference ?? null,
+      fm_hd_reference: liveLane?.fm_hd_reference ?? null
     };
   }).filter(lane => lane.id);
   const unhealthyLanes = laneHealth.filter(lane =>
@@ -2826,6 +2831,7 @@ function acceptIlluminatorFrame(frame, connection = {}, parsed) {
       map: value.map, detections: value.detections, tracks: value.tracks,
       doppler_window: value.doppler_window ?? 'unknown',
       atsc_reference: value.atsc_reference ?? null,
+      fm_hd_reference: value.fm_hd_reference ?? null,
       first_input_sample: value.first_input_sample, end_input_sample: value.end_input_sample
     });
   } catch (error) { console.error(`Recording illuminator timeline failed (${value.id}): ${error.message}`); }

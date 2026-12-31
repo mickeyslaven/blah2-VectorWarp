@@ -432,6 +432,40 @@ std::string multi_illuminator_frame_json(
     }
   }
   writer.EndObject();
+  if (frame.fmHdReference)
+  {
+    const auto& fm = *frame.fmHdReference;
+    const char* requestedMode = fm.hdRateEligible ? "fm_hd" : "fm_analog";
+    const char* effectiveMode = "raw_passthrough";
+    if (!fm.applied.has_value())
+      effectiveMode = fm.hdRateEligible ? "fm_hd_gpu_resident" : "fm_analog_gpu_resident";
+    else if (*fm.applied)
+      effectiveMode = (fm.detailedMetrics && fm.hdRateEligible && fm.hdActiveSubbands > 0)
+        ? "fm_hd" : "fm_analog";
+    writer.Key("fm_hd_reference"); writer.StartObject();
+    writer.Key("configured"); writer.Bool(fm.configured);
+    writer.Key("applied");
+    if (fm.applied.has_value()) writer.Bool(*fm.applied); else writer.Null();
+    writer.Key("status"); writer.String(fm.status.c_str());
+    writer.Key("metrics_available"); writer.Bool(fm.detailedMetrics);
+    writer.Key("requested_mode"); writer.String(requestedMode);
+    writer.Key("mode"); writer.String(effectiveMode);
+    writer.Key("hd_enabled"); writer.Bool(fm.hdEnabled);
+    writer.Key("hd_rate_eligible"); writer.Bool(fm.hdRateEligible);
+    writer.Key("remodulate_eca"); writer.Bool(fm.remodulateEca);
+    writer.Key("block_fft_size"); writer.Uint(fm.blockFftSize);
+    writer.Key("max_hd_boost_db"); writer.Double(fm.maxHdBoostDb);
+    writer.Key("backend"); writer.String(fm.backend.c_str());
+    if (fm.detailedMetrics)
+    {
+      writer.Key("hd_subband_mask"); writer.Uint(fm.hdActiveSubbandMask);
+      writer.Key("hd_active_subbands"); writer.Uint(fm.hdActiveSubbands);
+      writer.Key("analog_am_var_before"); writer.Double(fm.analogAmVarBefore);
+      writer.Key("analog_am_var_after"); writer.Double(fm.analogAmVarAfter);
+      writer.Key("hd_peak_snr_db"); writer.Double(fm.hdPeakSnrDb);
+    }
+    writer.EndObject();
+  }
   writer.Key("input_processing"); frame.inputProcessing.writeJson(writer);
   const auto writeAcceleration = [&](const char* key,
       const blah2::AccelerationStatus& status, bool gpu, bool cpu) {
@@ -1719,6 +1753,60 @@ try
         throw std::invalid_argument("process.clutter.ofdm_reference configuration is invalid");
     }
   }
+  blah2::resident::FmHdReferenceConfig fmHdReferenceConfig;
+  if (clutterConfig.has_child("fm_hd_reference")) {
+    const auto& fmNode = clutterConfig["fm_hd_reference"];
+    if (fmNode.has_child("enable")) fmNode["enable"] >> fmHdReferenceConfig.enabled;
+    if (fmNode.has_child("block_fft_size"))
+      fmNode["block_fft_size"] >> fmHdReferenceConfig.blockFftSize;
+    if (fmNode.has_child("analog_passband_hz"))
+      fmNode["analog_passband_hz"] >> fmHdReferenceConfig.analogPassbandHz;
+    if (fmNode.has_child("analog_stopband_hz"))
+      fmNode["analog_stopband_hz"] >> fmHdReferenceConfig.analogStopbandHz;
+    if (fmNode.has_child("soft_floor_ratio"))
+      fmNode["soft_floor_ratio"] >> fmHdReferenceConfig.softFloorRatio;
+    if (fmNode.has_child("hd_enable"))
+      fmNode["hd_enable"] >> fmHdReferenceConfig.hdEnabled;
+    if (fmNode.has_child("max_hd_boost_db"))
+      fmNode["max_hd_boost_db"] >> fmHdReferenceConfig.maxHdBoostDb;
+    if (fmNode.has_child("hd_min_snr_db"))
+      fmNode["hd_min_snr_db"] >> fmHdReferenceConfig.hdMinSnrDb;
+    if (fmNode.has_child("hd_flatness_min"))
+      fmNode["hd_flatness_min"] >> fmHdReferenceConfig.hdFlatnessMin;
+    if (fmNode.has_child("hd_local_median_bandwidth_hz"))
+      fmNode["hd_local_median_bandwidth_hz"] >> fmHdReferenceConfig.hdLocalMedianBandwidthHz;
+    if (fmNode.has_child("hd_peak_regularization"))
+      fmNode["hd_peak_regularization"] >> fmHdReferenceConfig.hdPeakRegularization;
+    if (fmNode.has_child("remodulate_reference_for_eca"))
+      fmNode["remodulate_reference_for_eca"] >> fmHdReferenceConfig.remodulateReferenceForEca;
+    if (fmHdReferenceConfig.enabled) {
+      const uint32_t fft = fmHdReferenceConfig.blockFftSize;
+      if (fft < 64u || fft > 65536u || (fft & (fft - 1u)) != 0u ||
+          !std::isfinite(fmHdReferenceConfig.analogPassbandHz) ||
+          fmHdReferenceConfig.analogPassbandHz <= 0.0 ||
+          !std::isfinite(fmHdReferenceConfig.analogStopbandHz) ||
+          fmHdReferenceConfig.analogStopbandHz <= fmHdReferenceConfig.analogPassbandHz ||
+          !std::isfinite(fmHdReferenceConfig.softFloorRatio) ||
+          fmHdReferenceConfig.softFloorRatio < 0.001 ||
+          fmHdReferenceConfig.softFloorRatio > 0.5 ||
+          !std::isfinite(fmHdReferenceConfig.maxHdBoostDb) ||
+          fmHdReferenceConfig.maxHdBoostDb < 0.0 ||
+          fmHdReferenceConfig.maxHdBoostDb > 12.0 ||
+          !std::isfinite(fmHdReferenceConfig.hdMinSnrDb) ||
+          fmHdReferenceConfig.hdMinSnrDb < 0.0 ||
+          fmHdReferenceConfig.hdMinSnrDb > 40.0 ||
+          !std::isfinite(fmHdReferenceConfig.hdFlatnessMin) ||
+          fmHdReferenceConfig.hdFlatnessMin < 0.0 ||
+          fmHdReferenceConfig.hdFlatnessMin > 1.0 ||
+          !std::isfinite(fmHdReferenceConfig.hdLocalMedianBandwidthHz) ||
+          fmHdReferenceConfig.hdLocalMedianBandwidthHz <= 0.0 ||
+          !std::isfinite(fmHdReferenceConfig.hdPeakRegularization) ||
+          fmHdReferenceConfig.hdPeakRegularization < 0.0)
+        throw std::invalid_argument("process.clutter.fm_hd_reference configuration is invalid");
+      if (ofdmReferenceConfig.enabled)
+        throw std::invalid_argument("process.clutter.fm_hd_reference and process.clutter.ofdm_reference are mutually exclusive");
+    }
+  }
   const int64_t clutterBins = int64_t(delayMaxClutter) - delayMinClutter;
   if (isClutter && (clutterBins <= 0 || clutterBins > compatibilitySamples || clutterBins > UINT32_MAX))
     throw std::invalid_argument("Clutter delay range must be a non-empty half-open interval no longer than the CPI");
@@ -2276,6 +2364,7 @@ try
   radarIntent.slidingEca = slidingEcaConfig;
   radarIntent.sparseEcaCd = sparseEcaCdConfig;
   radarIntent.ofdmReference = ofdmReferenceConfig;
+  radarIntent.fmHdReference = fmHdReferenceConfig;
   radarIntent.atscRemodClutterReference = atscRemodClutterReference;
   radarIntent.atscRemodBlankSyncs = atscRemodBlankSyncs;
   radarIntent.atscRemodWhiten = atscRemodWhiten;

@@ -37,8 +37,11 @@ estimates, recording, replay, receiver setup, and a 3D airspace map.
 - Dedicated ATSC 1.0 station lanes supporting live `pilot_aided` (default under
   `automatic`) and full 8-VSB `atsc_remodulation` (`atsc_remod`,
   `output_sample_rate_hz >= 6 MHz`, with automatic clutter-reference guarding,
-  optional sync blanking, and whitening) on both CPU and Vulkan GPU, plus
-  opt-in modulation-agnostic OFDM reference conditioning.
+  optional sync blanking, and whitening) on both CPU and Vulkan GPU, dedicated
+  FM & NRSC-5 HD Radio reference conditioning (`fm_hd_reference`: constant-envelope
+  WBFM + 6-subband MP1/MP2/MP3 OFDM sideband equalization on CPU and Vulkan
+  GPU-resident, with one-click FM/HD presets and live multi-illuminator status
+  badges), plus opt-in modulation-agnostic OFDM reference conditioning.
 - Clutter suppression via Wiener-Hopf ECA with opt-in Sliding ECA, Sparse
   ECA-CD, and a learned stationary-clutter occupancy map (disabled by default).
 - Persistent multi-CPI tracking with candidate, active, and coasting states,
@@ -121,7 +124,7 @@ estimates, recording, replay, receiver setup, and a 3D airspace map.
 
 ## Current development highlights
 
-Current development builds (`v0.1.66` series) include:
+Current development builds (`v0.1.67` series) include:
 
 - **Wide GPU support (FP32 + FP64 Vulkan, zero `shaderFloat64` requirement):**
   the unified GPU-resident backend uses FP32 + 48-bit float-float emulated
@@ -144,6 +147,15 @@ Current development builds (`v0.1.66` series) include:
   ATSC 1.0 station lanes support live `pilot_aided` (default under `automatic`)
   and full 8-VSB `atsc_remodulation` (`atsc_remod`,
   `output_sample_rate_hz >= 6 MHz`) on both CPU and Vulkan GPU.
+- **US FM & NRSC-5 HD Radio (IBOC) live conditioning (CPU + Vulkan
+  GPU-resident):** dedicated FM lanes support constant-envelope WBFM
+  conditioning (`±100 kHz`) and 6-subband NRSC-5 MP1/MP2/MP3 OFDM sideband
+  whitening (`±101.7–198.4 kHz` at `>= 400 kHz` lane rate, keeping raw ECA
+  clutter cancellation intact), with one-click `200 kHz` FM and `396 kHz`
+  FM+HD lane presets, `fm-hd-us` survey band plan, multi-illuminator live and
+  recorded `fm_hd_reference` telemetry (full per-frame subband/AM metrics on
+  CPU; stage-active status without per-frame scalar readback on Vulkan
+  GPU-resident), and turnkey example configs in `examples/`.
 - **Unified Map `Fusion / All` default and overlay-preserving delay–Doppler
   fallback:** `/display/locations` defaults to **`Fusion / All`** across all
   federated nodes and channels, and the delay–Doppler plot preserves
@@ -239,7 +251,7 @@ If you use VectorWarp in research or publications, use GitHub's **Cite this repo
   author  = {Slaven, Michael},
   title   = {{VectorWarp}: GPU-Accelerated Multi-Illuminator Passive Radar Platform},
   url     = {https://github.com/mickeyslaven/blah2-VectorWarp},
-  version = {0.1.66},
+  version = {0.1.67},
   year    = {2026},
   license = {MIT}
 }

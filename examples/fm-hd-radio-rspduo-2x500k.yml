@@ -1,0 +1,169 @@
+# VectorWarp example: Dual 500 kHz US FM + NRSC-5 HD Radio (IBOC) on SDRplay RSPduo
+#
+# Centers at 94.1 MHz (fs = 2.0 MS/s) so two FM+HD stations at ±400 kHz sit
+# cleanly inside the RSPduo 1.536 MHz (±768 kHz) analog IF passband with full
+# ±198.4 kHz NRSC-5 MP1/MP2/MP3 OFDM sidebands unattenuated (0.6 km range bins).
+#
+# Replace the example receiver/transmitter coordinates and station frequencies
+# with your local stations (or import them via Settings -> Radar -> Station catalog).
+capture:
+  fs: 2000000
+  fc: 94100000
+  device:
+    type: RspDuo
+    serial: ""
+    agcSetPoint: -32
+    bandwidthNumber: 5
+    gainReduction:
+      - 48
+      - 52
+    lnaState: 7
+    dabNotch: false
+    rfNotch: false
+  replay:
+    state: false
+    loop: false
+    file: /var/lib/vectorwarp/recordings/recording.blah2iq
+    format: auto
+process:
+  delay_reference_sample_rate_hz: 500000
+  performance:
+    surveillance_workers: 0
+    fft_threads: 0
+    acceleration: auto
+  multi_illuminator:
+    enabled: true
+    transmitter_site_grouping: automatic
+    co_location_radius_m: 100
+    multi_channel_coherent:
+      enable: true
+      feed_tracker: true
+      causal_continuation_hybrid: true
+      hybrid_segment_mode: 4x2_chirp
+      prior_depth: 8
+      censor_degraded_cpis: true
+      allow_sparse_gaps: true
+      cross_lane_coherent: false
+      cross_tower_3d_cueing: false
+      cross_tower_two_tower_tma_cueing: false
+      cross_tower_two_tower_bearing_cueing: false
+    illuminators:
+      - id: FM-HD-1
+        enabled: true
+        standard: FM
+        frequency_hz: 93700000
+        occupied_bandwidth_hz: 396000
+        output_sample_rate_hz: 500000
+        filter_taps_per_phase: 48
+        input_role_mode: manual
+        reference_channel: 0
+        surveillance_channels:
+          - 1
+        transmitter:
+          name: Example FM+HD Station 1 (93.7 MHz)
+          latitude: 40.4412
+          longitude: -80.0253
+          altitude: 540
+      - id: FM-HD-2
+        enabled: true
+        standard: FM
+        frequency_hz: 94500000
+        occupied_bandwidth_hz: 396000
+        output_sample_rate_hz: 500000
+        filter_taps_per_phase: 48
+        input_role_mode: manual
+        reference_channel: 0
+        surveillance_channels:
+          - 1
+        transmitter:
+          name: Example FM+HD Station 2 (94.5 MHz)
+          latitude: 40.4634
+          longitude: -80.0048
+          altitude: 615
+  data:
+    cpi: 0.5
+    buffer: 6
+  ambiguity:
+    delayMin: -10
+    delayMax: 150
+    dopplerMin: -150
+    dopplerMax: 150
+  clutter:
+    enable: true
+    followAmbiguity: false
+    delayMin: -4
+    delayMax: 45
+    fm_hd_reference:
+      enable: true
+      block_fft_size: 4096
+      analog_passband_hz: 95000
+      analog_stopband_hz: 102000
+      soft_floor_ratio: 0.05
+      hd_enable: true
+      max_hd_boost_db: 6.0
+      hd_min_snr_db: 6.0
+      hd_flatness_min: 0.45
+      hd_local_median_bandwidth_hz: 10000
+      hd_peak_regularization: 0.05
+      remodulate_reference_for_eca: false
+  detection:
+    enable: true
+    pfa: 0.00001
+    nGuard: 2
+    nTrain: 12
+    minDelay: 3
+    minDoppler: 10
+    nCentroid: 6
+    integration_cpis: 1
+    integration_motion_bins: 0
+    track_before_detect:
+      enable: false
+      fractional_delay: false
+      max_cpis: 8
+      motion_bins: 1
+      phase_coherent: false
+  tracker:
+    enable: true
+    profile: balanced
+    initiate:
+      M: 3
+      "N": 6
+      maxAcc: 10
+      min_snr_db: 5
+      acceleration_model: adaptive_gate
+    delete: 10
+  bearing:
+    enable: false
+network:
+  ip: 0.0.0.0
+  ports:
+    api: 3000
+    map: 3001
+    detection: 3002
+    track: 3003
+    bearing: 3004
+    manifold: 3005
+    illuminator: 3007
+    causal_funnel: 3008
+    timestamp: 4000
+    timing: 4001
+    iqdata: 4002
+truth:
+  adsb:
+    enabled: false
+    tar1090: auto
+location:
+  rx:
+    latitude: 40.4400
+    longitude: -80.0500
+    altitude: 300
+    name: Example Receiver Site
+  tx:
+    latitude: 40.4412
+    longitude: -80.0253
+    altitude: 540
+    name: Example FM+HD Station 1 (93.7 MHz)
+save:
+  map: false
+  detection: false
+  path: /var/lib/vectorwarp/recordings/

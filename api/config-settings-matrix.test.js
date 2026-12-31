@@ -572,6 +572,28 @@ try {
     'process.clutter.ofdm_reference.max_multipath_delay_bins',
     'process.clutter.ofdm_reference.eca_deconv_regularization'
   ]);
+  const fmHdEdited = clone(clutterBase);
+  fmHdEdited.process.clutter.fm_hd_reference = {
+    enable: true, block_fft_size: 4096, analog_passband_hz: 95000,
+    analog_stopband_hz: 102000, soft_floor_ratio: 0.05, hd_enable: true,
+    max_hd_boost_db: 6, hd_min_snr_db: 6, hd_flatness_min: 0.45,
+    hd_local_median_bandwidth_hz: 10000, hd_peak_regularization: 0.05,
+    remodulate_reference_for_eca: false
+  };
+  persistGroup('fm-hd-conditioner', clutterBase, fmHdEdited, [
+    'process.clutter.fm_hd_reference.enable',
+    'process.clutter.fm_hd_reference.block_fft_size',
+    'process.clutter.fm_hd_reference.analog_passband_hz',
+    'process.clutter.fm_hd_reference.analog_stopband_hz',
+    'process.clutter.fm_hd_reference.soft_floor_ratio',
+    'process.clutter.fm_hd_reference.hd_enable',
+    'process.clutter.fm_hd_reference.max_hd_boost_db',
+    'process.clutter.fm_hd_reference.hd_min_snr_db',
+    'process.clutter.fm_hd_reference.hd_flatness_min',
+    'process.clutter.fm_hd_reference.hd_local_median_bandwidth_hz',
+    'process.clutter.fm_hd_reference.hd_peak_regularization',
+    'process.clutter.fm_hd_reference.remodulate_reference_for_eca'
+  ]);
   const mccBase = clone(multiIlluminator);
   const mccEdited = clone(mccBase);
   mccEdited.process.multi_illuminator.multi_channel_coherent = {

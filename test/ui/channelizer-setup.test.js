@@ -217,3 +217,102 @@ test('offline station selection previews provenance and non-6-MHz width; only ex
     assert.equal(item.transmitter_location.altitude, 80);
   } finally { window.close(); }
 });
+
+test('FM lanes expose one-click analog/HD Radio presets and conditioning mode selector', () => {
+  const config = configured('RspDuo');
+  config.capture.fs = 2000000;
+  config.capture.fc = 94100000;
+  config.process.clutter.ofdm_reference = {enable: true};
+  config.process.multi_illuminator.illuminators = [lane({
+    id: 'FM-HD-1', standard: 'FM', frequency_hz: 93700000,
+    occupied_bandwidth_hz: 180000, output_sample_rate_hz: 250000,
+    filter_taps_per_phase: 24, atsc_reference_mode: 'raw'
+  })];
+  const dom = editor(config), {window} = dom, document = window.document;
+  try {
+    const hdBtn = document.querySelector('[data-channelizer-preset="FM-HD"]');
+    assert.ok(hdBtn, 'FM lane renders FM + NRSC-5 HD Radio preset button');
+    hdBtn.click();
+    const item = config.process.multi_illuminator.illuminators[0];
+    assert.equal(item.occupied_bandwidth_hz, 396000);
+    assert.equal(item.output_sample_rate_hz, 500000);
+    assert.equal(item.filter_taps_per_phase, 48);
+
+    const fmSelect = document.querySelector('[data-lane-field="fm_hd_reference_mode"]');
+    assert.ok(fmSelect, 'FM lane renders FM/HD reference conditioning selector');
+    fmSelect.value = 'fm_hd';
+    fmSelect.dispatchEvent(new window.Event('change'));
+    assert.equal(config.process.clutter.fm_hd_reference.enable, true);
+    assert.equal(config.process.clutter.fm_hd_reference.hd_enable, true);
+    assert.equal(config.process.clutter.ofdm_reference.enable, false,
+      'Selecting FM/HD conditioning clears mutually exclusive ofdm_reference');
+    valid(config);
+
+    const fmBtn = document.querySelector('[data-channelizer-preset="FM"]');
+    fmBtn.click();
+    const afterFm = config.process.multi_illuminator.illuminators[0];
+    assert.equal(afterFm.occupied_bandwidth_hz, 200000);
+    assert.equal(afterFm.output_sample_rate_hz, 250000);
+
+    const fmSelectAfter = document.querySelector('[data-lane-field="fm_hd_reference_mode"]');
+    fmSelectAfter.value = 'raw';
+    fmSelectAfter.dispatchEvent(new window.Event('change'));
+    assert.equal(config.process.clutter.fm_hd_reference, undefined,
+      'Switching back to raw omits default fm_hd_reference block');
+  } finally { window.close(); }
+});
+
+test('FM/HD presets pick valid integer divisors for non-500k capture rates and guard array_eigenbeam', () => {
+  const config = configured('Usrp');
+  config.capture.fs = 2400000;
+  config.capture.fc = 94100000;
+  config.process.multi_illuminator.illuminators = [lane({
+    id: 'FM-24', standard: 'FM', frequency_hz: 93700000,
+    occupied_bandwidth_hz: 180000, output_sample_rate_hz: 240000,
+    filter_taps_per_phase: 24, atsc_reference_mode: 'raw'
+  })];
+  const dom = editor(config), {window} = dom, document = window.document;
+  try {
+    const hdBtn = document.querySelector('[data-channelizer-preset="FM-HD"]');
+    assert.equal(hdBtn.disabled, false);
+    hdBtn.click();
+    const item = config.process.multi_illuminator.illuminators[0];
+    assert.equal(item.occupied_bandwidth_hz, 396000);
+    assert.equal(item.output_sample_rate_hz, 480000,
+      '2.4 MS/s capture picks 480 kHz (2.4M / 5) instead of leaving invalid 240 kHz');
+    valid(config);
+  } finally { window.close(); }
+
+  // Capture rate too low for 396 kHz HD Radio disables FM-HD preset rather than creating an invalid lane.
+  const narrow = configured('RspDuo');
+  narrow.capture.fs = 250000;
+  narrow.capture.fc = 93700000;
+  narrow.process.multi_illuminator.illuminators = [lane({
+    id: 'FM-LOW', standard: 'FM', frequency_hz: 93700000,
+    occupied_bandwidth_hz: 180000, output_sample_rate_hz: 250000,
+    filter_taps_per_phase: 24, atsc_reference_mode: 'raw'
+  })];
+  const narrowDom = editor(narrow);
+  try {
+    const hdBtn = narrowDom.window.document.querySelector('[data-channelizer-preset="FM-HD"]');
+    assert.equal(hdBtn.disabled, true, 'FM-HD preset disabled when capture.fs < 400 kHz');
+  } finally { narrowDom.window.close(); }
+
+  // In array_eigenbeam mode without dedicated reference_channel, selector shows raw (never a disabled option).
+  const arr = configured('Kraken');
+  arr.capture.fs = 2000000;
+  arr.capture.fc = 94100000;
+  arr.process.reference_synthesis = {mode: 'array_eigenbeam'};
+  arr.process.clutter.fm_hd_reference = {enable: true, hd_enable: true};
+  arr.process.multi_illuminator.illuminators = [lane({
+    id: 'FM-ARR', standard: 'FM', frequency_hz: 93700000,
+    occupied_bandwidth_hz: 200000, output_sample_rate_hz: 250000,
+    filter_taps_per_phase: 48, atsc_reference_mode: 'raw'
+  })];
+  const arrDom = editor(arr);
+  try {
+    const fmSelect = arrDom.window.document.querySelector('[data-lane-field="fm_hd_reference_mode"]');
+    assert.equal(fmSelect.value, 'raw', 'Array-eigenbeam FM lane displays raw instead of disabled option');
+    assert.equal(Array.from(fmSelect.options).find(o => o.value === 'fm_hd').disabled, true);
+  } finally { arrDom.window.close(); }
+});

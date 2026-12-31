@@ -1,0 +1,189 @@
+# VectorWarp example: Three 250 kHz FM stations with 3-tower 3D/TMA cueing
+#
+# Captures 2.0 MS/s centered at 93.7 MHz and extracts three independent 250 kHz
+# FM lanes (92.9 / 93.7 / 94.5 MHz) with constant-envelope FM reference
+# conditioning, 8-CPI causal continuation hybrid (4x2_chirp), and cross-tower
+# 3D/TMA cueing across the three distinct transmitter sites.
+#
+# Receiver IF passband note: on an RSPduo (1.536 MHz / ±768 kHz analog IF),
+# outer stations at ±800 kHz (92.9 and 94.5 MHz) sit on the IF filter skirt
+# (works live on strong local Class-B FM towers with slight outer-lane rolloff);
+# choose stations within ±650 kHz or use a >= 2.4 MS/s wideband SDR for a flat
+# passband across all three lanes.
+#
+# Replace the example coordinates and station frequencies with your local sites.
+capture:
+  fs: 2000000
+  fc: 93700000
+  device:
+    type: RspDuo
+    serial: ""
+    agcSetPoint: -32
+    bandwidthNumber: 5
+    gainReduction:
+      - 48
+      - 52
+    lnaState: 7
+    dabNotch: false
+    rfNotch: false
+  replay:
+    state: false
+    loop: false
+    file: /var/lib/vectorwarp/recordings/recording.blah2iq
+    format: auto
+process:
+  delay_reference_sample_rate_hz: 250000
+  performance:
+    surveillance_workers: 0
+    fft_threads: 0
+    acceleration: auto
+  multi_illuminator:
+    enabled: true
+    transmitter_site_grouping: automatic
+    co_location_radius_m: 100
+    multi_channel_coherent:
+      enable: true
+      feed_tracker: true
+      causal_continuation_hybrid: true
+      hybrid_segment_mode: 4x2_chirp
+      prior_depth: 8
+      censor_degraded_cpis: true
+      allow_sparse_gaps: true
+      cross_lane_coherent: false
+      cross_tower_3d_cueing: true
+      cross_tower_3d_pfa_fraction: 0.05
+      cross_tower_3d_gate_delay_km: 1.2
+      cross_tower_3d_gate_doppler_hz: 6.0
+      cross_tower_two_tower_tma_cueing: true
+      cross_tower_two_tower_bearing_cueing: false
+    illuminators:
+      - id: FM-1
+        enabled: true
+        standard: FM
+        frequency_hz: 92900000
+        occupied_bandwidth_hz: 200000
+        output_sample_rate_hz: 250000
+        filter_taps_per_phase: 48
+        input_role_mode: manual
+        reference_channel: 0
+        surveillance_channels:
+          - 1
+        transmitter:
+          name: Example FM Station 1 (92.9 MHz)
+          latitude: 40.4953
+          longitude: -80.0045
+          altitude: 690
+      - id: FM-2
+        enabled: true
+        standard: FM
+        frequency_hz: 93700000
+        occupied_bandwidth_hz: 200000
+        output_sample_rate_hz: 250000
+        filter_taps_per_phase: 48
+        input_role_mode: manual
+        reference_channel: 0
+        surveillance_channels:
+          - 1
+        transmitter:
+          name: Example FM Station 2 (93.7 MHz)
+          latitude: 40.4412
+          longitude: -80.0253
+          altitude: 540
+      - id: FM-3
+        enabled: true
+        standard: FM
+        frequency_hz: 94500000
+        occupied_bandwidth_hz: 200000
+        output_sample_rate_hz: 250000
+        filter_taps_per_phase: 48
+        input_role_mode: manual
+        reference_channel: 0
+        surveillance_channels:
+          - 1
+        transmitter:
+          name: Example FM Station 3 (94.5 MHz)
+          latitude: 40.4634
+          longitude: -80.0048
+          altitude: 615
+  data:
+    cpi: 0.5
+    buffer: 6
+  ambiguity:
+    delayMin: -10
+    delayMax: 150
+    dopplerMin: -150
+    dopplerMax: 150
+  clutter:
+    enable: true
+    followAmbiguity: false
+    delayMin: -4
+    delayMax: 45
+    fm_hd_reference:
+      enable: true
+      block_fft_size: 4096
+      analog_passband_hz: 95000
+      analog_stopband_hz: 102000
+      soft_floor_ratio: 0.05
+      hd_enable: false
+      remodulate_reference_for_eca: false
+  detection:
+    enable: true
+    pfa: 0.00001
+    nGuard: 2
+    nTrain: 12
+    minDelay: 3
+    minDoppler: 10
+    nCentroid: 6
+    integration_cpis: 1
+    integration_motion_bins: 0
+    track_before_detect:
+      enable: false
+      fractional_delay: false
+      max_cpis: 8
+      motion_bins: 1
+      phase_coherent: false
+  tracker:
+    enable: true
+    profile: balanced
+    initiate:
+      M: 3
+      "N": 6
+      maxAcc: 10
+      min_snr_db: 5
+      acceleration_model: adaptive_gate
+    delete: 10
+  bearing:
+    enable: false
+network:
+  ip: 0.0.0.0
+  ports:
+    api: 3000
+    map: 3001
+    detection: 3002
+    track: 3003
+    bearing: 3004
+    manifold: 3005
+    illuminator: 3007
+    causal_funnel: 3008
+    timestamp: 4000
+    timing: 4001
+    iqdata: 4002
+truth:
+  adsb:
+    enabled: false
+    tar1090: auto
+location:
+  rx:
+    latitude: 40.4400
+    longitude: -80.0500
+    altitude: 300
+    name: Example Receiver Site
+  tx:
+    latitude: 40.4412
+    longitude: -80.0253
+    altitude: 540
+    name: Example FM Station 2 (93.7 MHz)
+save:
+  map: false
+  detection: false
+  path: /var/lib/vectorwarp/recordings/

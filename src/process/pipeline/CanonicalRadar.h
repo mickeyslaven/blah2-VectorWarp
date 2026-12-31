@@ -192,6 +192,7 @@ struct RadarConfig
   clutter::SlidingEcaConfig slidingEca;
   clutter::SparseEcaCdConfig sparseEcaCd{};
   resident::OfdmReferenceConfig ofdmReference{};
+  resident::FmHdReferenceConfig fmHdReference{};
   // When present, saved delay bins describe this reference rate and are
   // projected independently into each lane's output sample rate.
   std::optional<uint32_t> delayReferenceRateHz;
@@ -673,6 +674,24 @@ struct RadarFrame
   std::optional<conditioning::AtscFullRemodulator::Metrics> atscRemodulation;
   bool atscRemodClutterGuardUsedRaw = false;
   std::optional<double> atscRemodClutterDeltaCcrDb;
+  struct FmHdReferenceTelemetry {
+    bool configured = false;
+    std::optional<bool> applied;
+    bool hdEnabled = false;
+    bool hdRateEligible = false;
+    bool remodulateEca = false;
+    uint32_t blockFftSize = 4096;
+    double maxHdBoostDb = 6.0;
+    std::string backend = "none";
+    std::string status = "inactive";
+    bool detailedMetrics = false;
+    uint32_t hdActiveSubbandMask = 0;
+    uint32_t hdActiveSubbands = 0;
+    double analogAmVarBefore = 0.0;
+    double analogAmVarAfter = 0.0;
+    double hdPeakSnrDb = 0.0;
+  };
+  std::optional<FmHdReferenceTelemetry> fmHdReference;
   std::optional<DetectorIntegrationMetrics> detectorIntegration;
   InputProcessingMetrics inputProcessing;
   std::string primaryParityJson;

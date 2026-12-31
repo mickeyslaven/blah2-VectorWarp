@@ -791,7 +791,8 @@ class RecordingTimeline {
         detections: entry.products.detections ?? null,
         tracks: entry.products.tracks ?? null,
         doppler_window: entry.doppler_window ?? 'unknown',
-        atsc_reference: entry.atsc_reference ?? null
+        atsc_reference: entry.atsc_reference ?? null,
+        fm_hd_reference: entry.fm_hd_reference ?? null
       },
       coverage: {
         present,
@@ -886,6 +887,7 @@ class RecordingTimeline {
         input_samples_per_output: finiteOrNull(options.input_samples_per_output ?? parsed.input_samples_per_output),
         doppler_window: options.doppler_window ?? parsed.doppler_window ?? 'unknown',
         atsc_reference: options.atsc_reference ?? parsed.atsc_reference ?? null,
+        fm_hd_reference: options.fm_hd_reference ?? parsed.fm_hd_reference ?? null,
         truth: {
           aircraft: options.truth?.aircraft ?? options.aircraft ?? null,
           delay_doppler: options.truth?.delay_doppler ?? options.delay_doppler ?? null
@@ -914,6 +916,7 @@ class RecordingTimeline {
       entry.expected.tracks = entry.expected.tracks || expected.tracks;
       if (options.doppler_window && entry.doppler_window === 'unknown') entry.doppler_window = options.doppler_window;
       if (options.atsc_reference && !entry.atsc_reference) entry.atsc_reference = options.atsc_reference;
+      if (options.fm_hd_reference && !entry.fm_hd_reference) entry.fm_hd_reference = options.fm_hd_reference;
       if (options.truth?.aircraft && !entry.truth.aircraft) entry.truth.aircraft = options.truth.aircraft;
       if (options.truth?.delay_doppler && !entry.truth.delay_doppler) entry.truth.delay_doppler = options.truth.delay_doppler;
     }
@@ -1057,7 +1060,8 @@ class RecordingTimeline {
         detections: det,
         tracks: trk,
         doppler_window: frame.doppler_window ?? 'unknown',
-        atsc_reference: frame.atsc_reference ?? null
+        atsc_reference: frame.atsc_reference ?? null,
+        fm_hd_reference: frame.fm_hd_reference ?? null
       },
       coverage: {
         present,

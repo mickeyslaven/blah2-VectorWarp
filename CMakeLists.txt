@@ -521,6 +521,16 @@ add_test(NAME ofdmAndClean COMMAND testOfdmAndClean)
 set_tests_properties(ofdmAndClean PROPERTIES TIMEOUT 120
   ENVIRONMENT "VECTORWARP_FFTW_PLAN=estimate;VECTORWARP_CLUTTER_WORKERS=1;OPENBLAS_NUM_THREADS=1")
 
+add_executable(testFmHdReferenceConditioner
+  test/unit/process/conditioning/TestFmHdReferenceConditioner.cpp
+)
+target_link_libraries(testFmHdReferenceConditioner PRIVATE Catch2::Catch2WithMain blah2RadarDsp)
+set_target_properties(testFmHdReferenceConditioner PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_TEST_UNIT_DIR}")
+add_test(NAME fmHdReferenceConditioner COMMAND testFmHdReferenceConditioner)
+set_tests_properties(fmHdReferenceConditioner PROPERTIES TIMEOUT 120
+  ENVIRONMENT "VECTORWARP_FFTW_PLAN=estimate;VECTORWARP_CLUTTER_WORKERS=1;OPENBLAS_NUM_THREADS=1")
+
 add_executable(testAtscRemodReplay
   test/unit/process/conditioning/TestAtscRemodReplay.cpp
 )

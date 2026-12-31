@@ -654,5 +654,62 @@ function page(origin, apiOrigin = origin) {
     'Invalidating runtime cache fetches updated display setting immediately');
   assert.equal(runtimeReads, 2);
 
+  // FM/HD live reference badge renders GPU-resident unverified stage, CPU subband counts, and updates on refreshLiveStatus.
+  const fmDom = new JSDOM('<!doctype html><body data-radar-view="live"><div id="live-status"></div><div class="radar-toolbar"></div></body>', {url: 'http://radar.local/'});
+  Object.defineProperty(fmDom.window.document, 'hidden', {value: false, configurable: true});
+  const fmLoc = new URL('http://radar.local/');
+  const fmSession = new Map([['vectorwarp-node', 'local']]);
+  const fmLocal = new Map();
+  let liveFmStatus = {configured: true, applied: null, status: 'gpu_resident_unverified', metrics_available: false,
+    requested_mode: 'fm_hd', mode: 'fm_hd_gpu_resident', hd_rate_eligible: true, remodulate_eca: false, backend: 'gpu-resident'};
+  const fmWindow = {
+    location: {get href() { return fmLoc.href; }, get pathname() { return fmLoc.pathname; }, get search() { return fmLoc.search; },
+      get origin() { return fmLoc.origin; }, get protocol() { return fmLoc.protocol; }, get hostname() { return fmLoc.hostname; }, get port() { return fmLoc.port; }},
+    innerWidth: 1280, setTimeout, clearTimeout,
+    history: {pushState() {}, replaceState() {}},
+    localStorage: {getItem: k => fmLocal.get(k) ?? null, setItem: (k, v) => fmLocal.set(k, String(v))},
+    sessionStorage: {getItem: k => fmSession.get(k) ?? null, setItem: (k, v) => fmSession.set(k, String(v))},
+    addEventListener: (type, fn) => fmDom.window.addEventListener(type, fn),
+    dispatchEvent: event => fmDom.window.dispatchEvent(event)
+  };
+  const fmCtx = vm.createContext({
+    console, URL, URLSearchParams, AbortController, setTimeout, clearTimeout,
+    CustomEvent: fmDom.window.CustomEvent, Event: fmDom.window.Event,
+    document: fmDom.window.document, window: fmWindow,
+    fetch: async target => {
+      const parsed = new URL(target, 'http://radar.local');
+      const ok = payload => ({ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload)});
+      if (parsed.pathname === '/api/illuminators/live') return ok({enabled: true, primary: 'KDKA-93.7', illuminators: [
+        {id: 'KDKA-93.7', standard: 'FM', frequency_hz: 93700000, output_sample_rate_hz: 500000, fm_hd_reference: liveFmStatus}
+      ]});
+      if (parsed.pathname === '/api/federation/nodes') return ok({nodes: [{id: 'local', label: 'Local', local: true}]});
+      if (parsed.pathname === '/api/system/status') return ok({serverId: 'test', radar: 'receiving', laneHealth: [
+        {id: 'KDKA-93.7', fm_hd_reference: liveFmStatus}
+      ]});
+      return ok({});
+    }
+  });
+  vm.runInContext(fs.readFileSync(require.resolve('../../html/js/common.js'), 'utf8'), fmCtx);
+  await fmCtx.initializeIlluminatorDisplay();
+  const badge = fmDom.window.document.querySelector('.atsc-reference-status');
+  assert.ok(badge && !badge.hidden, 'FM/HD status badge renders');
+  assert.equal(badge.textContent, 'FM + NRSC-5 HD Radio stage (GPU-resident) · raw clutter cancellation');
+
+  liveFmStatus = {configured: true, applied: true, status: 'applied', metrics_available: true,
+    requested_mode: 'fm_hd', mode: 'fm_hd', hd_rate_eligible: true, hd_active_subbands: 6, remodulate_eca: false, backend: 'cpu'};
+  await fmCtx.refreshLiveStatus();
+  assert.equal(badge.textContent, 'FM + NRSC-5 HD Radio active (6/6 HD subbands) · raw clutter cancellation');
+
+  liveFmStatus = {configured: true, applied: true, status: 'applied', metrics_available: true,
+    requested_mode: 'fm_hd', mode: 'fm_analog', hd_rate_eligible: true, hd_active_subbands: 0, remodulate_eca: false, backend: 'cpu'};
+  await fmCtx.refreshLiveStatus();
+  assert.equal(badge.textContent, 'Analog FM active (0/6 HD subbands detected) · raw clutter cancellation');
+
+  liveFmStatus = {configured: true, applied: false, status: 'passthrough', metrics_available: true,
+    requested_mode: 'fm_hd', mode: 'raw_passthrough', hd_rate_eligible: true, hd_active_subbands: 0, remodulate_eca: false, backend: 'cpu'};
+  await fmCtx.refreshLiveStatus();
+  assert.equal(badge.textContent, 'FM/HD reference passthrough · raw reference');
+  fmDom.window.close();
+
   console.log('API discovery, proxy/hostname/IPv6 routing, body timeout, unified scope selector, FDIR status and service freshness tests passed.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

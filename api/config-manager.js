@@ -1515,6 +1515,44 @@ function validateConfig(config, baseline = null, options = {}) {
       }
     }
   }
+  if (clutter.fm_hd_reference !== undefined) {
+    if (typeof clutter.fm_hd_reference !== 'object' || clutter.fm_hd_reference === null || Array.isArray(clutter.fm_hd_reference)) {
+      errors.push('process.clutter.fm_hd_reference must be an object');
+    } else {
+      const fm = clutter.fm_hd_reference;
+      if (fm.enable !== undefined) boolean(fm.enable, 'process.clutter.fm_hd_reference.enable');
+      if (fm.enable === true) {
+        const fftSize = fm.block_fft_size === undefined ? 4096 :
+          number(fm.block_fft_size, 'process.clutter.fm_hd_reference.block_fft_size');
+        if (fm.block_fft_size !== undefined)
+          oneOf(fm.block_fft_size, 'process.clutter.fm_hd_reference.block_fft_size');
+        const passHz = fm.analog_passband_hz === undefined ? 95000 :
+          number(fm.analog_passband_hz, 'process.clutter.fm_hd_reference.analog_passband_hz');
+        const stopHz = fm.analog_stopband_hz === undefined ? 102000 :
+          number(fm.analog_stopband_hz, 'process.clutter.fm_hd_reference.analog_stopband_hz');
+        if (passHz !== null && stopHz !== null && stopHz <= passHz)
+          errors.push('process.clutter.fm_hd_reference analog_stopband_hz must exceed analog_passband_hz');
+        if (fm.soft_floor_ratio !== undefined)
+          number(fm.soft_floor_ratio, 'process.clutter.fm_hd_reference.soft_floor_ratio');
+        if (fm.hd_enable !== undefined)
+          boolean(fm.hd_enable, 'process.clutter.fm_hd_reference.hd_enable');
+        if (fm.max_hd_boost_db !== undefined)
+          number(fm.max_hd_boost_db, 'process.clutter.fm_hd_reference.max_hd_boost_db');
+        if (fm.hd_min_snr_db !== undefined)
+          number(fm.hd_min_snr_db, 'process.clutter.fm_hd_reference.hd_min_snr_db');
+        if (fm.hd_flatness_min !== undefined)
+          number(fm.hd_flatness_min, 'process.clutter.fm_hd_reference.hd_flatness_min');
+        if (fm.hd_local_median_bandwidth_hz !== undefined)
+          number(fm.hd_local_median_bandwidth_hz, 'process.clutter.fm_hd_reference.hd_local_median_bandwidth_hz');
+        if (fm.hd_peak_regularization !== undefined)
+          number(fm.hd_peak_regularization, 'process.clutter.fm_hd_reference.hd_peak_regularization');
+        if (fm.remodulate_reference_for_eca !== undefined)
+          boolean(fm.remodulate_reference_for_eca, 'process.clutter.fm_hd_reference.remodulate_reference_for_eca');
+        if (clutter.ofdm_reference?.enable === true)
+          errors.push('process.clutter.fm_hd_reference and process.clutter.ofdm_reference cannot both be enabled');
+      }
+    }
+  }
   // Once the physical receiver is bypassed, validate processing against the
   // recording's channel topology rather than the machine's installed SDR.
   const capabilities = processingCapabilities(root);
@@ -1545,6 +1583,18 @@ function validateConfig(config, baseline = null, options = {}) {
     multiIlluminator.illuminators.filter(lane => isObject(lane) && lane.enabled === true) : null;
   const anyLaneUsesOfdm = enabledOfdmLanes ? enabledOfdmLanes.some(ofdmActiveOnLane) :
     capabilities.referenceMode !== 'array_eigenbeam';
+  const fmHdActiveOnLane = lane => {
+    const hasRoles = lane.reference_channel !== undefined ||
+      (Array.isArray(lane.surveillance_channels) && lane.surveillance_channels.length > 0);
+    const laneArray = capabilities.referenceMode === 'array_eigenbeam' && !hasRoles &&
+      lane.input_role_mode !== 'automatic';
+    const std = lane.standard ?? '';
+    const fmStd = std === '' || std === 'FM' || std === 'HD-Radio' || std === 'FM-HD' || std === 'CUSTOM' || std === 'custom';
+    const fmQual = std === 'FM' && multiIlluminator?.experimental_fm_reference_quality_filter === true;
+    return !laneArray && fmStd && !fmQual && clutter.ofdm_reference?.enable !== true;
+  };
+  const anyLaneUsesFmHd = enabledOfdmLanes ? enabledOfdmLanes.some(fmHdActiveOnLane) :
+    (capabilities.referenceMode !== 'array_eigenbeam' && clutter.ofdm_reference?.enable !== true);
   if (capabilities.referenceMode === 'array_eigenbeam') {
     const note = 'is skipped while reference_synthesis.mode is array_eigenbeam; use a dedicated reference channel';
     const ce = clutter.enable === true;
@@ -1552,6 +1602,8 @@ function validateConfig(config, baseline = null, options = {}) {
     if (ce && clutter.sparse_eca_cd?.enable === true) advise('process.clutter.sparse_eca_cd.enable', `Sparse ECA-CD ${note}.`);
     if (clutter.ofdm_reference?.enable === true && !anyLaneUsesOfdm)
       advise('process.clutter.ofdm_reference.enable', `OFDM reference conditioning ${note}.`);
+    if (clutter.fm_hd_reference?.enable === true && !anyLaneUsesFmHd)
+      advise('process.clutter.fm_hd_reference.enable', `FM/HD reference conditioning ${note}.`);
   }
   for (const [stage, settings] of [['surveillance', processConfig.surveillance_fusion],
     ['bearing', processConfig.bearing]]) {
@@ -1712,6 +1764,11 @@ function validateConfig(config, baseline = null, options = {}) {
         const fftSize = clutter.ofdm_reference.block_fft_size ?? 8192;
         if (Number.isInteger(fftSize) && (fftSize < 1024 || fftSize > 16384))
           errors.push('process.clutter.ofdm_reference.block_fft_size must be in [1024, 16384] for gpu-resident');
+      }
+      if (clutter.fm_hd_reference?.enable === true && anyLaneUsesFmHd) {
+        const fftSize = clutter.fm_hd_reference.block_fft_size ?? 4096;
+        if (Number.isInteger(fftSize) && (fftSize < 1024 || fftSize > 16384))
+          errors.push('process.clutter.fm_hd_reference.block_fft_size must be in [1024, 16384] for gpu-resident');
       }
     }
     if (stationaryClutter?.enable && tracker.enable !== true)

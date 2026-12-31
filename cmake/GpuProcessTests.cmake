@@ -172,6 +172,32 @@ if(TARGET blah2GpuResidentVulkan)
   blah2_isolate_vkfft_vendor_warnings(testCfarSharedSumParity)
   set_target_properties(testCfarSharedSumParity PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_TEST_DIR}")
+  add_executable(testGpuFmHdVulkan ${PROJECT_ROOT}/test/gpu/TestGpuFmHdVulkan.cpp)
+  target_compile_features(testGpuFmHdVulkan PRIVATE cxx_std_17)
+  target_compile_definitions(testGpuFmHdVulkan PRIVATE VKFFT_BACKEND=0)
+  target_include_directories(testGpuFmHdVulkan PRIVATE
+    ${PROJECT_ROOT}/src ${PROJECT_ROOT}/src/process/ambiguity ${PROJECT_ROOT}/core)
+  target_include_directories(testGpuFmHdVulkan SYSTEM PRIVATE
+    ${VKFFT_ROOT}/vkFFT ${Vulkan_INCLUDE_DIRS} ${ARMADILLO_INCLUDE_DIRS} ${GLSLANG_C_INCLUDE})
+  target_link_libraries(testGpuFmHdVulkan PRIVATE Vulkan::Vulkan glslang::glslang
+    glslang::SPIRV glslang::glslang-default-resource-limits ${BLAH2_FFTW3_LIBRARY}
+    ${BLAH2_FFTW3_THREADS_LIBRARY} ${ARMADILLO_LIBRARIES} Threads::Threads blah2RapidJson
+    blah2RadarData blah2FixedExecutor blah2Detection blah2Fusion)
+  target_compile_options(testGpuFmHdVulkan PRIVATE -Wno-missing-field-initializers)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(testGpuFmHdVulkan PRIVATE -Wno-return-type-c-linkage)
+  endif()
+  blah2_isolate_vkfft_vendor_warnings(testGpuFmHdVulkan)
+  set_target_properties(testGpuFmHdVulkan PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_TEST_DIR}")
+  if(BLAH2_TEST_SOFTWARE_VULKAN)
+    add_test(NAME gpuFmHdSoftwareVulkanParity COMMAND testGpuFmHdVulkan --software)
+    set_tests_properties(gpuFmHdSoftwareVulkanParity PROPERTIES
+      TIMEOUT 180 RUN_SERIAL TRUE LABELS "software-vulkan;fm-hd")
+  elseif(BLAH2_TEST_PHYSICAL_GPU)
+    add_test(NAME gpuFmHd COMMAND testGpuFmHdVulkan)
+    set_tests_properties(gpuFmHd PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE LABELS physical-gpu)
+  endif()
   if(BLAH2_TEST_SOFTWARE_VULKAN)
     add_test(NAME vulkanNativeRefinementTimeoutRecovery COMMAND testVulkanNativeRefinementTimeout --software)
     set_tests_properties(vulkanNativeRefinementTimeoutRecovery PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE

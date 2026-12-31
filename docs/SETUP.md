@@ -378,6 +378,56 @@ Available under **Settings → Radar → Reference input** (and on KrakenSDR und
   single-lane `coherent_beam_bank` processing with confirmed array geometry and
   explicit `cpu` or `gpu` acceleration; never uses truth at runtime.
 
+### FM and NRSC-5 HD Radio reference conditioning (`process.clutter.fm_hd_reference`)
+
+Dedicated-reference FM lanes (`standard: FM`) support live CPU and Vulkan
+GPU-resident reference conditioning with one-click lane presets matching the
+ATSC workflow:
+
+1. **Add or import FM lanes** under **Settings → Radar → Multi-illuminator**
+   (or use the FCC station catalog / `fm-us` and `fm-hd-us` survey band plans).
+2. **Apply a one-click FM width preset on each lane card:**
+   - **Apply 200 kHz Analog FM width + 48 taps** — sets `occupied_bandwidth_hz: 200000`,
+     `filter_taps_per_phase: 48`, and an integer-divisor lane rate above 200 kHz
+     (preferring `250 kHz` when it divides `capture.fs`, e.g., `250 kHz` at
+     `2.0 MS/s` or `240 kHz` at `2.4 MS/s`). Ideal for fitting 3+ FM stations
+     inside a 2 MS/s capture for 3-tower 3D/TMA cueing.
+   - **Apply 396 kHz US FM + NRSC-5 HD Radio width + 48 taps** — sets
+     `occupied_bandwidth_hz: 396000`, `filter_taps_per_phase: 48`, and an
+     integer-divisor lane rate `>= 400 kHz` (preferring `500 kHz` at `2.0 MS/s`
+     or `480 kHz` at `2.4 MS/s`; disabled if `capture.fs` has no valid divisor
+     `>= 400 kHz`). This doubles bistatic range resolution to `0.6 km` at
+     `500 kHz` and keeps all 6 NRSC-5 MP1/MP2/MP3 OFDM sidebands at
+     `±101.7–198.4 kHz` inside the lane. On a 2 MS/s RSPduo, center `fc`
+     between two stations spaced 800 kHz apart (for example `94.1 MHz` for
+     `93.7` + `94.5 MHz`) so both sit at `±400 kHz` well inside the 1.536 MHz
+     (`±768 kHz`) analog IF passband.
+3. **Select FM / HD Radio reference conditioning (all FM lanes)** on the lane card (or under
+   **Settings → Radar → Clutter → Advanced → `fm_hd_reference`**):
+   - **`Raw physical reference`** (`enable: false`): untouched reference IQ.
+   - **`Analog FM constant-envelope (±100 kHz)`** (`enable: true`,
+     `hd_enable: false`): zero-phase crossover + scale-normalized soft-limiter
+     strips AM noise, AGC pumping, and AM multipath ripple while leaving ECA
+     clutter cancellation on the raw reference (`remodulate_reference_for_eca: false`).
+   - **`FM + NRSC-5 HD Radio (analog + 6-subband OFDM)`** (`enable: true`,
+     `hd_enable: true`): adds 6-subband (`L_PX2`, `L_PX1`, `L_PM`, `U_PX2`,
+     `U_PX1`, `U_PM`) Hann-Welch SNR + spectral-flatness gated equalization
+     (capped at `max_hd_boost_db: 6.0` by default) so talk/speech pauses stay
+     continuously illuminated by the HD Radio OFDM sidebands. Active when
+     `output_sample_rate_hz >= 400000`.
+   - Mutually exclusive with `process.clutter.ofdm_reference.enable: true` and
+     requires a dedicated reference channel (not `array_eigenbeam`).
+   - Live multi-illuminator telemetry (`fm_hd_reference` in `/api/illuminators/live`,
+     `/api/system/status`, and recorded timelines) reports exact per-frame
+     `applied`, active HD subband count/mask, peak HD SNR, and AM-variance
+     reduction on CPU; on Vulkan `gpu-resident`, the stage executes fully
+     on-device without per-frame scalar readback (`backend: "gpu-resident"`,
+     `applied: null`, `metrics_available: false`).
+4. **Turnkey example configs:** see
+   [examples/fm-hd-radio-rspduo-2x500k.yml](../examples/fm-hd-radio-rspduo-2x500k.yml)
+   and
+   [examples/fm-multi-illuminator-3x250k.yml](../examples/fm-multi-illuminator-3x250k.yml).
+
 ### Experimental FM reference quality filter
 
 FM broadcast modulation periodically narrows during speech pauses or silence,
