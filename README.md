@@ -124,7 +124,7 @@ estimates, recording, replay, receiver setup, and a 3D airspace map.
 
 ## Current development highlights
 
-Current development builds (`v0.1.66` series) include:
+Current development builds (`v0.1.67` series) include:
 
 - **Wide GPU support (FP32 + FP64 Vulkan, zero `shaderFloat64` requirement):**
   the unified GPU-resident backend uses FP32 + 48-bit float-float emulated
@@ -251,7 +251,7 @@ If you use VectorWarp in research or publications, use GitHub's **Cite this repo
   author  = {Slaven, Michael},
   title   = {{VectorWarp}: GPU-Accelerated Multi-Illuminator Passive Radar Platform},
   url     = {https://github.com/mickeyslaven/blah2-VectorWarp},
-  version = {0.1.66},
+  version = {0.1.67},
   year    = {2026},
   license = {MIT}
 }
