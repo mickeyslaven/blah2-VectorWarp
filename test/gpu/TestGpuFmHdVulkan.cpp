@@ -30,12 +30,29 @@ void require(bool condition, const std::string& message) {
 }
 
 blah2::Candidate selectDevice(blah2::Instance& instance, bool softwareOnly) {
-  auto candidates = blah2::enumerate(instance);
+  uint32_t count = 0;
+  blah2::check(vkEnumeratePhysicalDevices(instance.handle, &count, nullptr), "device count");
+  std::vector<VkPhysicalDevice> devices(count);
+  blah2::check(vkEnumeratePhysicalDevices(instance.handle, &count, devices.data()), "device enum");
   std::vector<blah2::Candidate> matches;
-  for (const auto& cand : candidates) {
+  for (auto dev : devices) {
+    blah2::Candidate cand{};
+    cand.physical = dev;
+    vkGetPhysicalDeviceProperties(dev, &cand.properties);
     const bool isCpu = cand.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
     if (softwareOnly && !isCpu) continue;
-    matches.push_back(cand);
+    uint32_t qCount = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(dev, &qCount, nullptr);
+    std::vector<VkQueueFamilyProperties> queues(qCount);
+    vkGetPhysicalDeviceQueueFamilyProperties(dev, &qCount, queues.data());
+    for (uint32_t i = 0; i < qCount; ++i) {
+      if (queues[i].queueCount && (queues[i].queueFlags & VK_QUEUE_COMPUTE_BIT)) {
+        cand.queue = i;
+        cand.info = {softwareOnly ? "software" : "gpu", cand.properties.deviceName, UINT64_C(2) << 30};
+        matches.push_back(cand);
+        break;
+      }
+    }
   }
   if (matches.empty())
     throw std::runtime_error(softwareOnly ? "No software Vulkan compute device found"
@@ -243,7 +260,7 @@ void runParityCase(blah2::Context& ctx,
   require(ecaErr <= maxRelErr, label + ": ECA CPU/GPU mismatch relL2=" + std::to_string(ecaErr));
 }
 
-void runBenchmark(blah2::Context& ctx, uint32_t fs, bool hdEnabled) {
+void runBenchmark(blah2::Context& ctx, uint32_t fs, bool hdEnabled, int iters = 10) {
   const uint32_t n = fs / 2u; // Full 0.5 s CPI!
   auto input = makeSyntheticWbfm(n, double(fs), 65000.0, 0.25, 5.0, 150.0, 1.0);
   if (hdEnabled && fs >= 400000u) {
@@ -260,7 +277,7 @@ void runBenchmark(blah2::Context& ctx, uint32_t fs, bool hdEnabled) {
   std::vector<Complex> cpuEca, cpuCaf;
   cpu.process(input, cpuEca, cpuCaf); // warm up FFTW plan
 
-  constexpr int kIters = 10;
+  const int kIters = std::max(1, iters);
   std::vector<double> cpuMs;
   for (int i = 0; i < kIters; ++i) {
     const auto t0 = std::chrono::steady_clock::now();
@@ -314,7 +331,7 @@ int main(int argc, char** argv) {
   auto instance = std::make_shared<blah2::Instance>();
   const auto cand = selectDevice(*instance, software);
   std::cout << "Testing FmHdReferenceStage on Vulkan device: " << cand.properties.deviceName << "\n";
-  blah2::Context ctx(instance, cand);
+  blah2::Context ctx(instance, cand, blah2::Context::Arithmetic::fp32);
 
   using Cfg = blah2::conditioning::FmHdReferenceConditioner::Config;
 
@@ -426,8 +443,9 @@ int main(int argc, char** argv) {
   }
 
   // Benchmarks: full 0.5 s CPI at 250 kHz (analog) and 500 kHz (hybrid FM+HD)
-  runBenchmark(ctx, 250000u, false);
-  runBenchmark(ctx, 500000u, true);
+  const int benchIters = software ? 1 : 10;
+  runBenchmark(ctx, 250000u, false, benchIters);
+  runBenchmark(ctx, 500000u, true, benchIters);
 
   std::cout << "ALL FM/HD VULKAN PARITY & BENCHMARK TESTS PASSED\n";
   return 0;
