@@ -34513,6 +34513,42 @@
           6452
         ]
       }
+    },
+    {
+      "owner": "VectorWarp maintainers",
+      "purpose": "Validate and canonicalize macOS TMPDIR in script/preflight-ci-local.py so pre-set /var/folders paths resolve past /var -> /private/var and invalid/unwritable TMPDIR values fall back safely to /private/tmp.",
+      "rejected_reuse": "Keeping a small darwin TMPDIR helper inside script/preflight-ci-local.py avoids adding a new script module while preventing child checks from falling back to symlinked /tmp.",
+      "cleanup_plan": "Keep preflight-ci-local.py minimal and ratchet downward if preflight helpers are later consolidated.",
+      "changes": {
+        "context_characters:operational-tools": [
+          1012794,
+          1013512
+        ],
+        "context_characters:production": [
+          12979358,
+          12980076
+        ],
+        "context_lines:operational-tools": [
+          18835,
+          18855
+        ],
+        "context_lines:production": [
+          248184,
+          248204
+        ],
+        "context_tokens:operational-tools": [
+          248487,
+          248625
+        ],
+        "context_tokens:production": [
+          3252738,
+          3252876
+        ],
+        "lines:script": [
+          32308,
+          32328
+        ]
+      }
     }
   ]
 }

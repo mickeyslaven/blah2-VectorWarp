@@ -20,7 +20,7 @@ class RepositoryFixture(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve()
         self.document = {'snapshot': {'exclusions': {}}, 'context_snapshot': {'policy': {
             'owners': [{'owner': 'native', 'patterns': ['src/*']},
                        {'owner': 'api', 'patterns': ['api/*']},
@@ -225,7 +225,7 @@ for (const [route, kind] of [['/api/trailing', 'metadata'],]) {
             self.assertTrue(path.resolve().is_relative_to(self.root), 'read escaped source root')
             return read_bytes(path)
         with tempfile.TemporaryDirectory() as external:
-            target = Path(external) / 'src'
+            target = Path(external).resolve() / 'src'
             (self.root / 'src').rename(target)
             (self.root / 'src').symlink_to(target, target_is_directory=True)
             with patch.object(Path, 'read_bytes', checked_read):
@@ -354,7 +354,7 @@ for (const [route, kind] of [['/api/trailing', 'metadata'],]) {
         self.put(RIG.budget.BASELINE, json.dumps(self.document))
         self.put(RIG.LEDGER, json.dumps(self.ledger))
         with tempfile.TemporaryDirectory() as packet:
-            output = Path(packet) / 'graph.json'
+            output = Path(packet).resolve() / 'graph.json'
             command = [sys.executable, str(ROOT / 'script/repository_intelligence.py'), '--root', str(self.root)]
             written = subprocess.run(command + ['--output', str(output)], capture_output=True, text=True)
             self.assertEqual(written.returncode, 0, written.stderr)
@@ -422,7 +422,7 @@ class ConfiguredInventoryControls(RepositoryFixture):
     def fixture(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.packet = Path(temporary.name)
+        self.packet = Path(temporary.name).resolve()
         self.put('.github/workflows/test.yml', 'name: Fixture\njobs:\n  check:\n    runs-on: fixture\n')
         self.document['context_snapshot']['policy']['owners'][2]['patterns'].append('.github/*')
         build = str(self.packet / 'build')
