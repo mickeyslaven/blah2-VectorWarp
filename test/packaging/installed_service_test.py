@@ -308,6 +308,13 @@ def verify_network_iq(replay_status):
 
     vwiq_cfg = copy.deepcopy(net_cfg)
     vwiq_cfg['capture']['device']['endpoint'] = 'vwiq://127.0.0.1:5555/pkgtest'
+    # Browser replay sets cpi=0.02s (50 CPIs/s) with buffer=2 (40 ms IQ ring) at
+    # 2 MS/s, which overflows the live NetworkIQ queue on 2-vCPU ARM64 runners.
+    # Use a realistic live loopback rate, CPI, and buffer headroom for vwiq://.
+    vwiq_cfg['capture']['fs'] = min(int(vwiq_cfg['capture'].get('fs', 500000)), 500000)
+    vwiq_data = vwiq_cfg.setdefault('process', {}).setdefault('data', {})
+    vwiq_data['cpi'] = max(float(vwiq_data.get('cpi', 0.2)), 0.2)
+    vwiq_data['buffer'] = max(int(vwiq_data.get('buffer', 4)), 4)
     apply_config(vwiq_cfg, 'live NetworkIQ vwiq:// streaming')
     wait_status(lambda item: item['processorFresh'] and
                 item['processor']['receiver'] == 'NetworkIQ' and
