@@ -124,7 +124,7 @@ estimates, recording, replay, receiver setup, and a 3D airspace map.
 
 ## Current development highlights
 
-Current development builds (`v0.1.67` series) include:
+Current development builds (`v0.1.68` series) include:
 
 - **Wide GPU support (FP32 + FP64 Vulkan, zero `shaderFloat64` requirement):**
   the unified GPU-resident backend uses FP32 + 48-bit float-float emulated
@@ -153,9 +153,9 @@ Current development builds (`v0.1.67` series) include:
   whitening (`±101.7–198.4 kHz` at `>= 400 kHz` lane rate, keeping raw ECA
   clutter cancellation intact), with one-click `200 kHz` FM and `396 kHz`
   FM+HD lane presets, `fm-hd-us` survey band plan, multi-illuminator live and
-  recorded `fm_hd_reference` telemetry (full per-frame subband/AM metrics on
-  CPU; stage-active status without per-frame scalar readback on Vulkan
-  GPU-resident), and turnkey example configs in `examples/`.
+  recorded `fm_hd_reference` telemetry (full per-frame subband/SNR/AM-variance
+  metrics on both CPU and Vulkan GPU-resident), and turnkey example configs in
+  `examples/`.
 - **Unified Map `Fusion / All` default and overlay-preserving delay–Doppler
   fallback:** `/display/locations` defaults to **`Fusion / All`** across all
   federated nodes and channels, and the delay–Doppler plot preserves
@@ -251,7 +251,7 @@ If you use VectorWarp in research or publications, use GitHub's **Cite this repo
   author  = {Slaven, Michael},
   title   = {{VectorWarp}: GPU-Accelerated Multi-Illuminator Passive Radar Platform},
   url     = {https://github.com/mickeyslaven/blah2-VectorWarp},
-  version = {0.1.67},
+  version = {0.1.68},
   year    = {2026},
   license = {MIT}
 }

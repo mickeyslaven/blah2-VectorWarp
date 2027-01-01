@@ -417,8 +417,12 @@ async function initializeIlluminatorDisplay() {
       .replace(/^\w/, character => character.toUpperCase());
     referenceStatus.hidden = false;
     referenceStatus.textContent = !metric ? 'ATSC reference qualification pending · raw reference' :
-      metric.effective_mode === 'pilot_projected' ?
+      metric.effective_mode === 'atsc_remodulation' ?
+        `ATSC 8-VSB remodulation active · ${metric.clutter_guard_used_raw ? 'raw clutter guard' : 'remodulated reference'}` :
+      (metric.effective_mode === 'pilot_aided' || metric.effective_mode === 'pilot_projected') ?
         'ATSC pilot projected · raw clutter cancellation' :
+      metric.reason === 'atsc3_reconstruction_not_qualified' ?
+        'Automatic reference: raw reference (ATSC 3.0)' :
       metric.reason === 'raw_control_not_beaten' ?
         'Automatic reference: raw control is better' :
       metricsAvailable === true ?

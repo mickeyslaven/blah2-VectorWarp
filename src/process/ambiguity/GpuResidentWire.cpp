@@ -315,7 +315,7 @@ const uint64_t m=mul(g.doppler,g.delays),n=g.clutterSamples,k=c.spectrumBins,s=g
  put(Section::maps,4,8,mul(mul(m,s),8),2);
  put(Section::fused,c.realOnlyFused?5:6,c.realOnlyFused?8:16,mul(m,c.realOnlyFused?8:16),2);
  put(Section::display,5,8,mul(m,8),2);
- put(Section::metrics,1,1,128+(c.coherent.enabled?sizeof(canonical_gpu_detections::Accounting)+20:0)+(c.reference.hasAtscConditioning()?sizeof(conditioning::AtscPilotReceipt::Words):0)+32+(c.reference.atscRemodClutterAuto?16:0),2);
+ put(Section::metrics,1,1,128+(c.coherent.enabled?sizeof(canonical_gpu_detections::Accounting)+20:0)+(c.reference.hasAtscConditioning()?sizeof(conditioning::AtscPilotReceipt::Words):0)+32+(c.reference.atscRemodClutterAuto?16:0)+(c.reference.fmHdConditioning.enabled?32:0),2);
  put(Section::spectrum,6,16,mul(k,16),2);
  put(Section::spectrumDb,5,8,mul(k,8),2);
  put(Section::frequencies,5,8,mul(k,8),3);
@@ -1125,6 +1125,33 @@ v.reference=sectionView<std::complex<double>>(map,visible,Section::fullReference
    v.clutterGuardDeltaValid=true;
   }else{
    r.zeros(guardAt+8,8);
+  }
+ }
+ if(c.reference.fmHdConditioning.enabled){
+  const size_t fmHdAt=clutterAt+32+(c.reference.atscRemodClutterAuto?16:0);
+  const uint32_t fmFlags=r.u32(fmHdAt);
+  require(fmFlags<=7u,"Resident FM/HD metrics flags invalid");
+  const uint32_t fmMask=r.u32(fmHdAt+4);
+  require(fmMask<=63u,"Resident FM/HD active subband mask invalid");
+  if(fmFlags&2u){
+   v.fmHdMetricsAvailable=true;
+   v.fmHdDetailed=true;
+   v.fmHdApplied=(fmFlags&1u)!=0u;
+   v.fmHdPeakSnrValid=(fmFlags&4u)!=0u;
+   v.fmHdActiveSubbandMask=static_cast<uint8_t>(fmMask);
+   v.fmHdAnalogAmVarBefore=r.f64(fmHdAt+8);
+   v.fmHdAnalogAmVarAfter=r.f64(fmHdAt+16);
+   v.fmHdPeakSnrDb=r.f64(fmHdAt+24);
+   require(std::isfinite(v.fmHdAnalogAmVarBefore)&&v.fmHdAnalogAmVarBefore>=0.0&&
+     std::isfinite(v.fmHdAnalogAmVarAfter)&&v.fmHdAnalogAmVarAfter>=0.0&&
+     std::isfinite(v.fmHdPeakSnrDb),"Resident FM/HD metrics values invalid");
+   if(v.fmHdPeakSnrValid)require(v.fmHdActiveSubbandMask!=0u,"Resident FM/HD peak SNR requires active subband");
+   if(!v.fmHdPeakSnrValid)require(v.fmHdPeakSnrDb==0.0,"Resident FM/HD peak SNR must be zero when absent");
+   if(!v.fmHdApplied)require(v.fmHdActiveSubbandMask==0u&&!v.fmHdPeakSnrValid&&
+     v.fmHdAnalogAmVarBefore==0.0&&v.fmHdAnalogAmVarAfter==0.0,"Resident FM/HD passthrough payload must be zero");
+  }else{
+   require(fmFlags==0u&&fmMask==0u,"Resident absent FM/HD metrics flags must be zero");
+   r.zeros(fmHdAt+8,24);
   }
  }
  return v;}

@@ -855,6 +855,8 @@ public:
   out.clutterEnergy=&clutterEnergy;
   ResidentFrameOutputs::ClutterGuard clutterGuard{};
   out.clutterGuard=&clutterGuard;
+  ResidentFrameOutputs::FmHdMetrics fmHdMetrics{};
+  out.fmHdMetrics=&fmHdMetrics;
   if(config_.coherent.enabled){
    acceptSource(p.frame);
    ResidentFramePipeline::CanonicalEndpoint endpoint{sourceStamp(p.frame),sourceSequences_,sourceCount_,
@@ -864,6 +866,7 @@ public:
    atscPilot=products.atscPilot;coverage=products.coverage;accounting=products.accounting;trackerResult_=products.tracker;
    clutterEnergy=products.clutterEnergy;
    clutterGuard=products.clutterGuard;
+   fmHdMetrics=products.fmHdMetrics;
    writeWords(preparedSlot_?Section::tracker1:Section::tracker0,products.checkpoint);
    writeWords(Section::canonicalDetections,products.detections);
    writeWords(Section::canonicalMeasurements,products.measurements);
@@ -920,6 +923,15 @@ public:
     const uint32_t guardFlags=(clutterGuard.usedRaw?1u:0u)|(clutterGuard.deltaValid?2u:0u);
     w.u32(guardAt,guardFlags);
     if(clutterGuard.deltaValid)w.f64(guardAt+8,clutterGuard.deltaCcrDb);
+   }
+   if(config_.reference.fmHdConditioning.enabled&&fmHdMetrics.available&&fmHdMetrics.detailed){
+    const size_t fmHdAt=clutterAt+32+(config_.reference.atscRemodClutterAuto?16:0);
+    const uint32_t fmFlags=(fmHdMetrics.applied?1u:0u)|2u|(fmHdMetrics.hdPeakSnrValid?4u:0u);
+    w.u32(fmHdAt,fmFlags);
+    w.u32(fmHdAt+4,fmHdMetrics.activeSubbandMask);
+    w.f64(fmHdAt+8,fmHdMetrics.analogAmVarBefore);
+    w.f64(fmHdAt+16,fmHdMetrics.analogAmVarAfter);
+    w.f64(fmHdAt+24,fmHdMetrics.hdPeakSnrValid?fmHdMetrics.hdPeakSnrDb:0.0);
    }
    preparedEvidence(p);
    if(source_&&config_.coherent.enabled){

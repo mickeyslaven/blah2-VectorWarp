@@ -994,6 +994,7 @@ class Stage {
  Buffer& altClutterBuffer(){return atscRemod_->altClutterBuffer();}
  Buffer& atscRawF32Buffer(){return atscRemod_->rawF32Buffer();}
  Buffer* atscState(){if(atscRemod_)return &atscRemod_->stateBuffer();return atsc_?&atsc_->stateBuffer():nullptr;}
+ Buffer* fmHdScalars(){return fmHd_?&fmHd_->scalarsBuffer():nullptr;}
  Buffer& ambiguityReferenceBuffer(){if(atscRemod_)return atscRemod_->ambiguityOutputBuffer();if(ofdm_)return ofdm_->ambiguityOutputBuffer();if(fmHd_)return fmHd_->ambiguityOutputBuffer();return atsc_?atsc_->resultBuffer():referenceBuffer();}
  void copySpectrum(ReferenceOutputs out){
   if(productsOnly_)throw std::logic_error("Spectrum output requires the diagnostic reference route");
