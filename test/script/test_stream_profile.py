@@ -81,7 +81,8 @@ class StreamProfileTests(unittest.TestCase):
         self.assertIn("stream_profile::WorkScope profile(streamProfile,sequence,request.operation,getppid(),true)", process)
         backend = (ROOT / "src/process/ambiguity/VulkanBackend.cpp").read_text()
         complete = backend.split('  void complete(const char* phase)', 1)[1].split('  void submit(', 1)[0]
-        self.assertEqual(complete.count("vkWaitForFences("), 1)
+        self.assertEqual(complete.count("waitFenceBounded("), 1)
+        self.assertNotIn("vkWaitForFences(", complete)
         self.assertIn("GpuClutterProfile::FenceWait", complete)
 
     def test_receive_records_buffered_outside_queue_locks(self):
@@ -117,19 +118,34 @@ class StreamProfileTests(unittest.TestCase):
 
     def test_native_spectrum_borrows_samples_without_cpi_materialization(self):
         main = (ROOT / "src/blah2.cpp").read_text()
-        publication = main.split("if (publishSpectrum) {", 1)[1].split("profileRecord.time[5]", 1)[0]
-        self.assertIn("spectrumAnalyser->process(multiGpuStagingInput[referenceChannel]", publication)
+        self.assertIn("spectrumOpts.reserveFloatBuffer = floatSpectrumCapture;", main)
+        publication = main.split("const bool deferMultiSpectrum =", 1)[1].split("profileRecord.time[5]", 1)[0]
+        self.assertIn("multiSpectrumPublisher->trySubmitCopy(", publication)
+        self.assertIn("captureData[referenceChannel]->sample_view()", publication)
         self.assertNotIn("resize_for_write", publication)
         self.assertNotIn("std::complex<double>(sample)", publication)
-        self.assertIn("socket_iqdata->sendData(attachEventTime(", publication)
+        deferred = main.split("const auto submitDeferredSpectrum =", 1)[1].split("};", 1)[0]
+        self.assertIn("multiSpectrumPublisher->trySubmitSwap(", deferred)
+        self.assertIn("multiGpuStagingInput[referenceChannel]", deferred)
+        self.assertNotIn("resize_for_write", deferred)
+        self.assertNotIn("std::complex<double>(sample)", deferred)
         self.assertIn("std::ceil(10.0 / tCpi)", main)
+        async_pub = (ROOT / "src/process/spectrum/AsyncSpectrumPublisher.h").read_text()
+        swap_method = async_pub.split("bool trySubmitSwap(", 1)[1].split("bool trySubmitCopy(", 1)[0]
+        self.assertIn("callerBuffer.swap(activeFloat_);", swap_method)
+        self.assertNotIn("resize_for_write", async_pub)
+        self.assertNotIn("std::complex<double>(sample)", async_pub)
+        self.assertIn("analyser_.process(activeFloat_, &scratchIq_, maxWorkers_);", async_pub)
+        self.assertIn("analyser_.process(activeDouble_, &scratchIq_, maxWorkers_);", async_pub)
+        self.assertIn("blah2::annotate_event_time(", async_pub)
         source = (ROOT / "src/process/spectrum/SpectrumAnalyser.cpp").read_text()
         native = source.split("void SpectrumAnalyser::process(const std::vector", 1)[1].split("template<class Samples>", 1)[0]
-        self.assertIn("processSamples(samples, output);", native)
+        self.assertIn("processSamples(samples, output, maxWorkers);", native)
         self.assertNotIn("resize", native)
         self.assertNotIn("new ", native)
         self.assertNotIn("assign", native)
-        self.assertIn("std::complex<double>(data[offset + bin]) * blockPhase[block]", source)
+        self.assertIn("const std::complex<double> sample(data[offset + bin]);", source)
+        self.assertIn("blockPhase[block].real()", source)
 
 
 if __name__ == "__main__":

@@ -92,7 +92,7 @@ class ArtifactPlanTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = Path(self.temp.name).resolve()
 
     def put(self, name, content=b"fixture", mode=0o755):
         path = self.root / name

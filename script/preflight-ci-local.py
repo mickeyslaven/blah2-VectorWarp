@@ -63,6 +63,24 @@ def _run_check(name: str, cmd: tuple[str, ...], root: Path, env: dict[str, str])
     return name, proc.returncode, elapsed, combined
 
 
+def _canonical_darwin_tmpdir(raw: str | None, fallback: Path = Path("/private/tmp")) -> str | None:
+    candidate = (raw or "").strip()
+    if candidate:
+        try:
+            resolved = Path(candidate).resolve(strict=True)
+            if resolved.is_dir() and os.access(resolved, os.W_OK | os.X_OK):
+                return str(resolved)
+        except (OSError, RuntimeError):
+            pass
+    try:
+        resolved_fallback = fallback.resolve(strict=True)
+        if resolved_fallback.is_dir() and os.access(resolved_fallback, os.W_OK | os.X_OK):
+            return str(resolved_fallback)
+    except (OSError, RuntimeError):
+        pass
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--jobs", type=int, default=min(6, max(2, os.cpu_count() or 2)))
@@ -71,8 +89,10 @@ def main(argv: list[str] | None = None) -> int:
     root = args.root.resolve()
 
     env = dict(os.environ)
-    if sys.platform == "darwin" and Path("/private/tmp").is_dir():
-        env.setdefault("TMPDIR", "/private/tmp")
+    if sys.platform == "darwin":
+        canonical_tmp = _canonical_darwin_tmpdir(env.get("TMPDIR"))
+        if canonical_tmp:
+            env["TMPDIR"] = canonical_tmp
 
     started = time.monotonic()
     results: list[tuple[str, int, float, str]] = []
