@@ -34289,6 +34289,230 @@
           6415
         ]
       }
+    },
+    {
+      "owner": "v0.1.68 small wins: federation capabilities, GPU FM/HD scalar telemetry parity, live ATSC badge fix, and docs sync, 2026-12-31",
+      "purpose": "Update GET /api/federation/capabilities to advertise live ATSC 1.0, FM/NRSC-5 HD Radio, and opt-in OFDM conditioning; add full Vulkan gpu-resident fm_hd_reference scalar metrics readback (float-float centered AM envelope variance, 6-subband HD SNR/mask, CAF sc[39] latch, 32-byte fail-closed Section::metrics trailer) across canonical and non-canonical resident paths; fix live ATSC status badge tokens in html/js/common.js; and sync v0.1.68 docs and release metadata.",
+      "rejected_reuse": "Reused existing GpuFmHdReference scalars buffer, Section::metrics trailer layout, detectionReadback_ batch copy, and atsc-reference-status UI badge without adding any extra queue submits or separate readback endpoints.",
+      "cleanup_plan": "Keep exact ceilings enforced by script/check_repository_budget.py and covered by testGpuFmHdVulkan, testGpuResidentWire, testGpuResidentProcess, api/node-federation-portability.test.js, and test/ui/common.test.js.",
+      "changes": {
+        "context_characters:build-integration/contracts": [
+          2557258,
+          2561526
+        ],
+        "context_characters:native-ambiguity": [
+          973481,
+          976398
+        ],
+        "context_characters:native-analysis/contracts": [
+          173403,
+          173603
+        ],
+        "context_characters:native-integration/contracts": [
+          254495,
+          254695
+        ],
+        "context_characters:native-pipeline": [
+          453855,
+          455981
+        ],
+        "context_characters:native-pipeline/contracts": [
+          1211193,
+          1211968
+        ],
+        "context_characters:native-runtime/contracts": [
+          386808,
+          387383
+        ],
+        "context_characters:operational-tools/contracts": [
+          1243175,
+          1243521
+        ],
+        "context_characters:production": [
+          12964858,
+          12979358
+        ],
+        "context_characters:qualified-private-gpu": [
+          1582046,
+          1590797
+        ],
+        "context_characters:runtime-api": [
+          892301,
+          892661
+        ],
+        "context_characters:ui-insights/contracts": [
+          144079,
+          144425
+        ],
+        "context_characters:ui-presentation/contracts": [
+          889512,
+          889858
+        ],
+        "context_characters:ui-shared": [
+          148648,
+          148994
+        ],
+        "context_dynamic:native-ambiguity": [
+          503,
+          510
+        ],
+        "context_lines:build-integration/contracts": [
+          51844,
+          51920
+        ],
+        "context_lines:native-ambiguity": [
+          18816,
+          18869
+        ],
+        "context_lines:native-analysis/contracts": [
+          3815,
+          3818
+        ],
+        "context_lines:native-integration/contracts": [
+          5304,
+          5307
+        ],
+        "context_lines:native-pipeline": [
+          8624,
+          8661
+        ],
+        "context_lines:native-pipeline/contracts": [
+          25232,
+          25246
+        ],
+        "context_lines:native-runtime/contracts": [
+          8361,
+          8372
+        ],
+        "context_lines:operational-tools/contracts": [
+          22552,
+          22556
+        ],
+        "context_lines:production": [
+          247896,
+          248184
+        ],
+        "context_lines:qualified-private-gpu": [
+          31898,
+          32085
+        ],
+        "context_lines:runtime-api": [
+          16750,
+          16757
+        ],
+        "context_lines:ui-insights/contracts": [
+          2655,
+          2659
+        ],
+        "context_lines:ui-presentation/contracts": [
+          14149,
+          14153
+        ],
+        "context_lines:ui-shared": [
+          2742,
+          2746
+        ],
+        "context_tokens:build-integration/contracts": [
+          623446,
+          624379
+        ],
+        "context_tokens:native-ambiguity": [
+          262649,
+          263367
+        ],
+        "context_tokens:native-analysis/contracts": [
+          41135,
+          41170
+        ],
+        "context_tokens:native-integration/contracts": [
+          62585,
+          62620
+        ],
+        "context_tokens:native-pipeline": [
+          91215,
+          91564
+        ],
+        "context_tokens:native-pipeline/contracts": [
+          299178,
+          299312
+        ],
+        "context_tokens:native-runtime/contracts": [
+          96450,
+          96549
+        ],
+        "context_tokens:operational-tools/contracts": [
+          296634,
+          296708
+        ],
+        "context_tokens:production": [
+          3249150,
+          3252738
+        ],
+        "context_tokens:qualified-private-gpu": [
+          439445,
+          441802
+        ],
+        "context_tokens:runtime-api": [
+          214501,
+          214591
+        ],
+        "context_tokens:ui-insights/contracts": [
+          37350,
+          37424
+        ],
+        "context_tokens:ui-presentation/contracts": [
+          233338,
+          233412
+        ],
+        "context_tokens:ui-shared": [
+          38563,
+          38637
+        ],
+        "lines:api": [
+          42819,
+          42826
+        ],
+        "lines:core": [
+          31898,
+          32085
+        ],
+        "lines:html": [
+          18919,
+          18923
+        ],
+        "lines:src": [
+          108185,
+          108275
+        ],
+        "oversized_bytes:core/GpuResidentFrame.private.h": [
+          195876,
+          198276
+        ],
+        "oversized_bytes:html/js/common.js": [
+          144220,
+          144567
+        ],
+        "oversized_bytes:src/process/pipeline/CanonicalRadar.cpp": [
+          344096,
+          346222
+        ],
+        "oversized_lines:api/node-federation.js": [
+          1528,
+          1535
+        ],
+        "oversized_lines:core/GpuResidentFrame.private.h": [
+          3388,
+          3424
+        ],
+        "oversized_lines:html/js/common.js": [
+          2655,
+          2659
+        ],
+        "oversized_lines:src/process/pipeline/CanonicalRadar.cpp": [
+          6415,
+          6452
+        ]
+      }
     }
   ]
 }

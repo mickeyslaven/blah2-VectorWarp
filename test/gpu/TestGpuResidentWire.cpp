@@ -1155,6 +1155,62 @@ void extensionTrailerCases(){
  const auto noDeltaViews=views(autoMap,autoGuard,autoP);
  check(noDeltaViews.clutterGuardUsedRaw&&!noDeltaViews.clutterGuardDeltaValid,
   "ATSC auto clutter guard valid usedRaw without delta failed");
+
+ // 7. FM/HD GPU-resident scalar metrics 32B Section::metrics trailer round-trip and fail-closed validation.
+ auto fmWire=ncBase;
+ fmWire.reference.fmHdConditioning.enabled=true;
+ fmWire.reference.fmHdConditioning.blockFftSize=4096u;
+ validateConfig(fmWire);
+ const auto fmLayout=makeLayout(fmWire,4096);
+ check(fmLayout.at(Section::metrics).capacityBytes==128+32+32,
+  "FM/HD Section::metrics capacity differs");
+ std::vector<uint8_t> fmStorage(size_t(fmLayout.bytes));
+ Mapping fmMap{fmStorage.data(),fmStorage.size(),fmLayout};
+ initializeMapping(fmMap,fmWire,{31,32});
+ Packet fmP;fmP.epoch=fmWire.epoch;fmP.mappedBytes=fmLayout.bytes;fmP.presence=fmWire.presence;
+ fmP.frame={1,1,1000};fmP.phase=Phase::prepared;
+ wire::Writer fmM{fmMap.bytes(Section::metrics)};
+ fmM.u32(0,1);fmM.u32(4,128);fmM.u64(8,1);fmM.u64(16,1);
+ fmM.u32(80,fmWire.stages());fmM.u32(84,fmWire.stages());fmM.u32(104,1);
+ const size_t fmClutterAt=128;
+ const size_t fmTrailerAt=fmClutterAt+32;
+ fmM.u32(fmTrailerAt,7u);fmM.u32(fmTrailerAt+4,0x3Fu);
+ fmM.f64(fmTrailerAt+8,0.125);fmM.f64(fmTrailerAt+16,0.0025);fmM.f64(fmTrailerAt+24,18.5);
+ const auto fmViews=views(fmMap,fmWire,fmP);
+ check(fmViews.fmHdMetricsAvailable&&fmViews.fmHdApplied&&fmViews.fmHdDetailed&&fmViews.fmHdPeakSnrValid&&
+  fmViews.fmHdActiveSubbandMask==0x3Fu&&fmViews.fmHdAnalogAmVarBefore==0.125&&
+  fmViews.fmHdAnalogAmVarAfter==0.0025&&fmViews.fmHdPeakSnrDb==18.5,
+  "FM/HD Section::metrics 32B trailer did not round trip");
+ fmM.u32(fmTrailerAt,8u);
+ reject([&]{views(fmMap,fmWire,fmP);},"Invalid FM/HD metrics flags accepted");
+ fmM.u32(fmTrailerAt,7u);fmM.u32(fmTrailerAt+4,64u);
+ reject([&]{views(fmMap,fmWire,fmP);},"Out-of-range FM/HD active subband mask accepted");
+ fmM.u32(fmTrailerAt+4,0x3Fu);fmM.f64(fmTrailerAt+8,-0.01);
+ reject([&]{views(fmMap,fmWire,fmP);},"Negative FM/HD AM variance accepted");
+ fmM.f64(fmTrailerAt+8,0.125);fmM.f64(fmTrailerAt+24,std::numeric_limits<double>::quiet_NaN());
+ reject([&]{views(fmMap,fmWire,fmP);},"NaN FM/HD peak SNR accepted");
+ fmM.u32(fmTrailerAt,3u);fmM.u32(fmTrailerAt+4,0u);fmM.f64(fmTrailerAt+24,1.0);
+ reject([&]{views(fmMap,fmWire,fmP);},"Nonzero FM/HD peak SNR accepted when peak flag unset");
+ fmM.u32(fmTrailerAt,7u);fmM.u32(fmTrailerAt+4,0u);fmM.f64(fmTrailerAt+24,12.5);
+ reject([&]{views(fmMap,fmWire,fmP);},"FM/HD peak SNR accepted with zero active subband mask");
+ fmM.u32(fmTrailerAt,1u);fmM.u32(fmTrailerAt+4,0u);fmM.f64(fmTrailerAt+8,0.0);fmM.f64(fmTrailerAt+16,0.0);fmM.f64(fmTrailerAt+24,0.0);
+ reject([&]{views(fmMap,fmWire,fmP);},"FM/HD applied bit accepted without detailed bit");
+ fmM.u32(fmTrailerAt,2u);fmM.u32(fmTrailerAt+4,1u);fmM.f64(fmTrailerAt+8,0.0);fmM.f64(fmTrailerAt+16,0.0);fmM.f64(fmTrailerAt+24,0.0);
+ reject([&]{views(fmMap,fmWire,fmP);},"FM/HD passthrough accepted with nonzero active subband mask");
+ fmM.u32(fmTrailerAt,2u);fmM.u32(fmTrailerAt+4,0u);fmM.f64(fmTrailerAt+8,0.01);fmM.f64(fmTrailerAt+16,0.0);fmM.f64(fmTrailerAt+24,0.0);
+ reject([&]{views(fmMap,fmWire,fmP);},"FM/HD passthrough accepted with nonzero AM variance");
+ fmM.u32(fmTrailerAt,2u);fmM.u32(fmTrailerAt+4,0u);fmM.f64(fmTrailerAt+8,0.0);fmM.f64(fmTrailerAt+16,0.0);fmM.f64(fmTrailerAt+24,0.0);
+ const auto fmPassViews=views(fmMap,fmWire,fmP);
+ check(fmPassViews.fmHdMetricsAvailable&&fmPassViews.fmHdDetailed&&!fmPassViews.fmHdApplied&&!fmPassViews.fmHdPeakSnrValid,
+  "FM/HD passthrough Section::metrics trailer failed");
+ fmM.u32(fmTrailerAt,0u);fmM.u32(fmTrailerAt+4,1u);
+ reject([&]{views(fmMap,fmWire,fmP);},"FM/HD absent metrics accepted with nonzero mask");
+ fmM.u32(fmTrailerAt+4,0u);fmM.f64(fmTrailerAt+8,0.05);
+ reject([&]{views(fmMap,fmWire,fmP);},"FM/HD absent metrics accepted with nonzero payload");
+ fmM.f64(fmTrailerAt+8,0.0);
+ const auto fmAbsentViews=views(fmMap,fmWire,fmP);
+ check(!fmAbsentViews.fmHdMetricsAvailable&&!fmAbsentViews.fmHdDetailed,
+  "FM/HD absent Section::metrics trailer failed");
  // Overlapped batch-CAF wire contract: H=10, M=25, delayMin=-4, delayMax=20 -> range=nextSmooth(35)=36.
  auto ov=config();
  ov.geometry.doppler=25;ov.geometry.clutterSamples=250;ov.correlation=10;ov.reference.analysisSamples=250;

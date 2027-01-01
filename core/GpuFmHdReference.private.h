@@ -15,6 +15,18 @@
 
 class FmHdReferenceStage {
 public:
+  static constexpr uint32_t kScalarWords = 40u;
+
+  struct ScalarMetrics {
+    bool applied = false;
+    bool detailed = false;
+    bool hdPeakSnrValid = false;
+    uint8_t activeSubbandMask = 0u;
+    double analogAmVarBefore = 0.0;
+    double analogAmVarAfter = 0.0;
+    double hdPeakSnrDb = 0.0;
+  };
+
   struct EnergyPush {
     uint32_t count;
     uint32_t mode;
@@ -78,6 +90,10 @@ layout(push_constant) uniform P {
 } p;
 shared vec2 shE[128];
 shared uint shBad[128];
+shared vec2 shStatB1[128];
+shared vec2 shStatB2[128];
+shared vec2 shStatA1[128];
+shared vec2 shStatA2[128];
 uint indexOf() { return gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 128u; }
 void writeFf(uint slot, vec2 v) {
   uvec2 b = f64_bits_from_ff(v);
@@ -293,7 +309,9 @@ void main() {
     }
     if (lid == 0u) {
       bool bypass = (p.flags & 4u) != 0u;
+      bool isEca = (p.flags & 2u) != 0u;
       bool prevOk = bypass ? (sc[4] != 0u) : (sc[4] != 0u && sc[6] != 0u);
+      if (isEca) prevOk = prevOk && (sc[39] != 0u);
       vec2 meanP = ff_div(shE[0], ff_from_u32(p.samples));
       vec2 rmsOut = ff_sqrt(meanP);
       bool ok = prevOk && (shBad[0] == 0u) && ff_finite(rmsOut) && (rmsOut.x > 0.0);
@@ -301,6 +319,7 @@ void main() {
       ok = ok && ff_finite(scale) && (scale.x > 0.0);
       writeFf(8u, ok ? scale : vec2(0.0));
       sc[10] = ok ? 1u : 0u;
+      if (!isEca) sc[39] = ok ? 1u : 0u;
     }
     return;
   }
@@ -319,6 +338,95 @@ void main() {
     vec2 ox = ff_mul_f32(scale, v.x);
     vec2 oy = ff_mul_f32(scale, v.y);
     outBuf[i] = uvec4(f64_bits_from_ff(ox), f64_bits_from_ff(oy));
+    return;
+  }
+  if (p.mode == 9u) {
+    // Mode 9: Centered analog envelope variance partial reduction (before/after soft-limiter).
+    // Uses Var(X) = E[(X - rmsA)^2] - (E[X - rmsA])^2 in float-float to avoid FP32 cancellation.
+    bool bypass = (p.flags & 4u) != 0u;
+    float rmsA = bypass ? 1.0 : uintBitsToFloat(sc[5]);
+    bool ok = bypass ? (sc[4] != 0u) : (sc[6] != 0u);
+    vec2 sB1 = vec2(0.0), sB2 = vec2(0.0), sA1 = vec2(0.0), sA2 = vec2(0.0);
+    if (ok && rmsA > 0.0) {
+      float eps = uintBitsToFloat(p.softFloorBits) * rmsA;
+      float eps2 = eps * eps;
+      uint stride = p.groups * 128u;
+      for (uint n = wg * 128u + lid; n < p.samples; n += stride) {
+        vec2 v = bypass ? normU[n] : analogF32[n];
+        float p2 = dot(v, v);
+        float magB = sqrt(p2);
+        float dB = magB - rmsA;
+        float magA = magB * (rmsA / sqrt(p2 + eps2));
+        float dA = magA - rmsA;
+        vec2 dBff = vec2(dB, 0.0);
+        vec2 dAff = vec2(dA, 0.0);
+        sB1 = ff_add_sloppy(sB1, dBff);
+        sB2 = ff_add_sloppy(sB2, ff_mul(dBff, dBff));
+        sA1 = ff_add_sloppy(sA1, dAff);
+        sA2 = ff_add_sloppy(sA2, ff_mul(dAff, dAff));
+      }
+    }
+    shStatB1[lid] = sB1;
+    shStatB2[lid] = sB2;
+    shStatA1[lid] = sA1;
+    shStatA2[lid] = sA2;
+    memoryBarrierShared(); barrier();
+    for (uint s = 64u; s > 0u; s >>= 1u) {
+      if (lid < s) {
+        shStatB1[lid] = ff_add_sloppy(shStatB1[lid], shStatB1[lid + s]);
+        shStatB2[lid] = ff_add_sloppy(shStatB2[lid], shStatB2[lid + s]);
+        shStatA1[lid] = ff_add_sloppy(shStatA1[lid], shStatA1[lid + s]);
+        shStatA2[lid] = ff_add_sloppy(shStatA2[lid], shStatA2[lid + s]);
+      }
+      memoryBarrierShared(); barrier();
+    }
+    if (lid == 0u && wg < p.groups) {
+      part[2u * wg] = uvec4(f64_bits_from_ff(shStatB1[0]), f64_bits_from_ff(shStatB2[0]));
+      part[2u * wg + 1u] = uvec4(f64_bits_from_ff(shStatA1[0]), f64_bits_from_ff(shStatA2[0]));
+    }
+    return;
+  }
+  if (p.mode == 10u) {
+    // Mode 10: Finalize centered analog envelope variance -> sc[30]=varBefore, sc[31]=varAfter, sc[38]=valid.
+    if (wg != 0u) return;
+    vec2 sB1 = vec2(0.0), sB2 = vec2(0.0), sA1 = vec2(0.0), sA2 = vec2(0.0);
+    for (uint g = lid; g < p.groups; g += 128u) {
+      uvec4 v0 = part[2u * g];
+      uvec4 v1 = part[2u * g + 1u];
+      sB1 = ff_add(sB1, ff_from_f64_bits(v0.xy));
+      sB2 = ff_add(sB2, ff_from_f64_bits(v0.zw));
+      sA1 = ff_add(sA1, ff_from_f64_bits(v1.xy));
+      sA2 = ff_add(sA2, ff_from_f64_bits(v1.zw));
+    }
+    shStatB1[lid] = sB1;
+    shStatB2[lid] = sB2;
+    shStatA1[lid] = sA1;
+    shStatA2[lid] = sA2;
+    memoryBarrierShared(); barrier();
+    for (uint s = 64u; s > 0u; s >>= 1u) {
+      if (lid < s) {
+        shStatB1[lid] = ff_add(shStatB1[lid], shStatB1[lid + s]);
+        shStatB2[lid] = ff_add(shStatB2[lid], shStatB2[lid + s]);
+        shStatA1[lid] = ff_add(shStatA1[lid], shStatA1[lid + s]);
+        shStatA2[lid] = ff_add(shStatA2[lid], shStatA2[lid + s]);
+      }
+      memoryBarrierShared(); barrier();
+    }
+    if (lid == 0u) {
+      bool bypass = (p.flags & 4u) != 0u;
+      bool ok = bypass ? (sc[4] != 0u) : (sc[6] != 0u);
+      vec2 nFf = ff_from_u32(p.samples);
+      vec2 mB = ff_div(shStatB1[0], nFf);
+      vec2 mB2 = ff_mul(mB, mB);
+      vec2 vB = ff_add(ff_div(shStatB2[0], nFf), -mB2);
+      vec2 mA = ff_div(shStatA1[0], nFf);
+      vec2 mA2 = ff_mul(mA, mA);
+      vec2 vA = ff_add(ff_div(shStatA2[0], nFf), -mA2);
+      bool finiteOk = ok && ff_finite(vB) && ff_finite(vA);
+      sc[30] = floatBitsToUint(finiteOk ? max(0.0, vB.x) : 0.0);
+      sc[31] = floatBitsToUint(finiteOk ? max(0.0, vA.x) : 0.0);
+      sc[38] = finiteOk ? 1u : 0u;
+    }
   }
 }
 )glsl";
@@ -553,11 +661,13 @@ void main() {
     if (lid == 0u) {
       float gainOut = 0.0;
       float meanP = 0.0;
+      float snrOut = -100.0;
       if (cnt >= 16u) {
         meanP = shSum[0] / float(cnt);
         float n0 = max(uintBitsToFloat(sc[13]), 1e-12);
         float sigP = max(meanP - n0, 0.0);
         float snrDb = 10.0 * log(max(sigP / n0, 1e-12)) / log(10.0);
+        snrOut = snrDb;
         float flatness = exp(shLog[0] / float(cnt)) / max(meanP, 1e-12);
         if (snrDb >= uintBitsToFloat(p.minSnrDbBits) && flatness >= uintBitsToFloat(p.minFlatBits)) {
           float meanA = max(uintBitsToFloat(sc[12]), 1e-12);
@@ -570,6 +680,7 @@ void main() {
       }
       sc[16u + sb] = floatBitsToUint(gainOut);
       sc[24u + sb] = floatBitsToUint(meanP);
+      sc[32u + sb] = floatBitsToUint(snrOut);
     }
     return;
   }
@@ -717,8 +828,8 @@ void main() {
     hdF32Buf_ = std::make_unique<Buffer>(context, hdPossible_ ? uint64_t(samples) * 8ull : 16ull, local);
     ecaHdF32Buf_ = std::make_unique<Buffer>(
       context, (cfg.remodulateReferenceForEca && !bypassSplit_) ? uint64_t(samples) * 8ull : 16ull, local);
-    scalarsBuf_ = std::make_unique<Buffer>(context, 32ull * 4ull, local);
-    energyPartials_ = std::make_unique<Buffer>(context, uint64_t(energyGroups_) * 16ull, local);
+    scalarsBuf_ = std::make_unique<Buffer>(context, uint64_t(kScalarWords) * 4ull, local);
+    energyPartials_ = std::make_unique<Buffer>(context, uint64_t(energyGroups_) * 32ull, local);
 
     const std::string eSrc = energyShaderSource();
     energyCafK_ = std::make_unique<Kernel>(
@@ -894,6 +1005,37 @@ void main() {
 
   Buffer& clutterOutputBuffer() { return *clutterOut_; }
   Buffer& ambiguityOutputBuffer() { return *ambiguityOut_; }
+  Buffer& scalarsBuffer() { return *scalarsBuf_; }
+
+  static ScalarMetrics decodeScalars(const uint32_t* words, size_t count) {
+    ScalarMetrics out{};
+    if (!words || count < kScalarWords) return out;
+    out.detailed = true;
+    out.applied = (words[39] != 0u);
+    if (!out.applied) return out;
+    out.activeSubbandMask = static_cast<uint8_t>(words[14] & 0x3Fu);
+    if (words[38] != 0u) {
+      float varB = 0.0f, varA = 0.0f;
+      std::memcpy(&varB, words + 30, sizeof(float));
+      std::memcpy(&varA, words + 31, sizeof(float));
+      if (std::isfinite(varB) && varB >= 0.0f) out.analogAmVarBefore = double(varB);
+      if (std::isfinite(varA) && varA >= 0.0f) out.analogAmVarAfter = double(varA);
+    }
+    double peakSnr = -100.0;
+    bool anySnr = false;
+    for (uint32_t sb = 0u; sb < 6u; ++sb) {
+      if ((out.activeSubbandMask & (1u << sb)) == 0u) continue;
+      float snr = 0.0f;
+      std::memcpy(&snr, words + 32u + sb, sizeof(float));
+      if (std::isfinite(snr)) {
+        peakSnr = anySnr ? std::max(peakSnr, double(snr)) : double(snr);
+        anySnr = true;
+      }
+    }
+    out.hdPeakSnrValid = anySnr;
+    out.hdPeakSnrDb = anySnr ? peakSnr : 0.0;
+    return out;
+  }
 
   void append(VkCommandBuffer cb) {
     vkCmdFillBuffer(cb, scalarsBuf_->handle, 0, scalarsBuf_->bytes, 0);
@@ -912,11 +1054,15 @@ void main() {
 
     if (bypassSplit_) {
       // Direct soft-limiter fast path (!hdEnabled && fs <= 220 kHz).
+      energyCafK_->appendWide(cb, EnergyPush{energyGroups_ * 128u, 9u, samples_, srcOffset_, energyGroups_, softBits, 4u, 0u}, energyGroups_ * 128u);
+      computeBarrier(cb);
+      energyCafK_->appendWide(cb, EnergyPush{128u, 10u, samples_, srcOffset_, energyGroups_, softBits, 4u, 0u}, 128u);
+      computeBarrier(cb);
       energyCafK_->appendWide(cb, EnergyPush{samples_, 5u, samples_, srcOffset_, energyGroups_, softBits, 4u, 0u}, samples_);
       computeBarrier(cb);
       appendFinalScale(cb, *energyCafK_, 4u);
       if (config_.remodulateReferenceForEca) {
-        appendFinalScale(cb, *energyEcaK_, 4u);
+        appendFinalScale(cb, *energyEcaK_, 6u); // bit2=bypass, bit1=isEca (preserves CAF sc[39])
       }
       return;
     }
@@ -1003,10 +1149,14 @@ void main() {
       }
     }
 
-    // 4. Compute analog RMS + in-place soft constant-envelope limiter on analogF32.
+    // 4. Compute analog RMS, envelope variance before/after limiter, and in-place soft limiter on analogF32.
     energyCafK_->appendWide(cb, EnergyPush{energyGroups_ * 128u, 3u, samples_, srcOffset_, energyGroups_, softBits, 0u, 0u}, energyGroups_ * 128u);
     computeBarrier(cb);
     energyCafK_->appendWide(cb, EnergyPush{128u, 4u, samples_, srcOffset_, energyGroups_, softBits, 0u, 0u}, 128u);
+    computeBarrier(cb);
+    energyCafK_->appendWide(cb, EnergyPush{energyGroups_ * 128u, 9u, samples_, srcOffset_, energyGroups_, softBits, 0u, 0u}, energyGroups_ * 128u);
+    computeBarrier(cb);
+    energyCafK_->appendWide(cb, EnergyPush{128u, 10u, samples_, srcOffset_, energyGroups_, softBits, 0u, 0u}, 128u);
     computeBarrier(cb);
     energyCafK_->appendWide(cb, EnergyPush{samples_, 5u, samples_, srcOffset_, energyGroups_, softBits, 0u, 0u}, samples_);
     computeBarrier(cb);

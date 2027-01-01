@@ -407,6 +407,11 @@ struct RadarBank::Context
   double residentClutterRefMean = 0, residentClutterPreMean = 0, residentClutterPostMean = 0;
   bool residentClutterGuardUsedRaw = false;
   std::optional<double> residentClutterGuardDeltaCcrDb;
+  struct ResidentFmHdState {
+    bool available = false, applied = false, detailed = false, peakSnrValid = false;
+    uint8_t mask = 0;
+    double amVarBefore = 0.0, amVarAfter = 0.0, peakSnrDb = 0.0;
+  } residentFmHd{};
   std::unique_ptr<conditioning::OfdmReferenceConditioner> ofdmConditioner;
   std::optional<conditioning::OfdmReferenceConditioner::Metrics>
     ofdmConditionerMetrics;
@@ -1589,6 +1594,7 @@ struct RadarBank::Context
     lastClutterDeltaCcrDb.reset();
     residentClutterGuardUsedRaw = false;
     residentClutterGuardDeltaCcrDb.reset();
+    residentFmHd = {};
     lastPreClutterMeanPower = 0.0;
     preCafRfiMonitor.reset();
     if (residentConsumed > residentEvidenceConsumed) {
@@ -2300,6 +2306,9 @@ struct RadarBank::Context
     residentClutterGuardDeltaCcrDb = output.clutterGuardDeltaValid
       ? std::optional<double>(output.clutterGuardDeltaCcrDb)
       : std::nullopt;
+    residentFmHd = {output.fmHdMetricsAvailable, output.fmHdApplied, output.fmHdDetailed,
+      output.fmHdPeakSnrValid, output.fmHdActiveSubbandMask, output.fmHdAnalogAmVarBefore,
+      output.fmHdAnalogAmVarAfter, output.fmHdPeakSnrDb};
     if(!residentConfiguration->coherent.enabled){const auto state = resident::referenceState(output.referenceCheckpoint);
     residentReferenceWeights.assign(state.weights.begin(), state.weights.begin() + state.weightCount);
     const auto ready = resident::readyProof(output.readyEvidence);
@@ -2497,6 +2506,7 @@ struct RadarBank::Context
     residentClutterEnergyAvailable = false;
     residentClutterGuardUsedRaw = false;
     residentClutterGuardDeltaCcrDb.reset();
+    residentFmHd = {};
     residentClutterRefMean = residentClutterPreMean = residentClutterPostMean = 0;
     lastPreClutterMeanPower = 0.0;
     bool qualificationResidentRecovery = false;
@@ -2629,6 +2639,7 @@ struct RadarBank::Context
         // and reject only this CPI so the next valid CPI restores service.
         residentProducts.reset();
         residentDetections.reset();
+        residentFmHd = {};
         residentFusedMetricsReady = false;
         resetAdaptiveState("recoverable_cpi_fault");
         reject(first, error.what());
@@ -2649,6 +2660,7 @@ struct RadarBank::Context
         residentProductRoute = false;
         residentProducts.reset();
         residentDetections.reset();
+        residentFmHd = {};
         residentFusedMetricsReady = false;
         resetAdaptiveState("resident_capacity_rejected");
         if (residentRequalifications != UINT64_MAX) ++residentRequalifications;
@@ -2669,6 +2681,7 @@ struct RadarBank::Context
         residentProductRoute = false;
         residentProducts.reset();
         residentDetections.reset();
+        residentFmHd = {};
         residentFusedMetricsReady = false;
         resetAdaptiveState("resident_frontend_failure");
         if (residentRequalifications != UINT64_MAX) ++residentRequalifications;
@@ -2976,6 +2989,7 @@ struct RadarBank::Context
     lastClutterDeltaCcrDb.reset();
     residentClutterGuardUsedRaw = false;
     residentClutterGuardDeltaCcrDb.reset();
+    residentFmHd = {};
     lastPreClutterMeanPower = 0.0;
     preCafRfiMonitor.reset();
     reference.clear();
@@ -3587,9 +3601,32 @@ struct RadarBank::Context
       if (residentExecuted && residentConfiguration &&
           residentConfiguration->reference.fmHdConditioning.enabled)
       {
-        fmTelemetry.applied = std::nullopt;
         fmTelemetry.backend = "gpu-resident";
-        fmTelemetry.status = "gpu_resident_unverified";
+        const bool fromProducts = residentProducts && residentProducts->fmHdMetricsAvailable;
+        const bool hasMetrics = fromProducts || residentFmHd.available;
+        const bool detailed = fromProducts ? residentProducts->fmHdDetailed : residentFmHd.detailed;
+        if (hasMetrics && detailed)
+        {
+          const bool applied = fromProducts ? residentProducts->fmHdApplied : residentFmHd.applied;
+          const uint8_t mask = fromProducts ? residentProducts->fmHdActiveSubbandMask : residentFmHd.mask;
+          const bool peakValid = fromProducts ? residentProducts->fmHdPeakSnrValid : residentFmHd.peakSnrValid;
+          fmTelemetry.applied = applied;
+          fmTelemetry.status = applied ? "applied" : "passthrough";
+          fmTelemetry.detailedMetrics = true;
+          fmTelemetry.hdActiveSubbandMask = mask;
+          uint32_t activeCount = 0;
+          for (uint32_t b = 0; b < conditioning::FmHdReferenceConditioner::kNumHdSubbands; ++b)
+            if (mask & (1u << b)) ++activeCount;
+          fmTelemetry.hdActiveSubbands = activeCount;
+          fmTelemetry.analogAmVarBefore = fromProducts ? residentProducts->fmHdAnalogAmVarBefore : residentFmHd.amVarBefore;
+          fmTelemetry.analogAmVarAfter = fromProducts ? residentProducts->fmHdAnalogAmVarAfter : residentFmHd.amVarAfter;
+          fmTelemetry.hdPeakSnrDb = (activeCount > 0 && peakValid) ? (fromProducts ? residentProducts->fmHdPeakSnrDb : residentFmHd.peakSnrDb) : 0.0;
+        }
+        else
+        {
+          fmTelemetry.applied = std::nullopt;
+          fmTelemetry.status = "gpu_resident_unverified";
+        }
       }
       else if (fmHdConditionerMetrics)
       {

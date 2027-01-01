@@ -420,9 +420,8 @@ ATSC workflow:
    - Live multi-illuminator telemetry (`fm_hd_reference` in `/api/illuminators/live`,
      `/api/system/status`, and recorded timelines) reports exact per-frame
      `applied`, active HD subband count/mask, peak HD SNR, and AM-variance
-     reduction on CPU; on Vulkan `gpu-resident`, the stage executes fully
-     on-device without per-frame scalar readback (`backend: "gpu-resident"`,
-     `applied: null`, `metrics_available: false`).
+     reduction on **both** CPU and Vulkan `gpu-resident` (`metrics_available: true`,
+     with a compact 32-byte `Section::metrics` scalar trailer on GPU).
 4. **Turnkey example configs:** see
    [examples/fm-hd-radio-rspduo-2x500k.yml](../examples/fm-hd-radio-rspduo-2x500k.yml)
    and

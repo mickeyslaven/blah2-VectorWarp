@@ -415,7 +415,11 @@ resident GPU whitened fusion with canonical host `causal_continuation` using
 identical beam weights, alongside causal GPU-resident ATSC
 remodulation auto clutter-reference guarding (`atsc_remod_clutter_reference: auto`,
 `atscFlags` bit 8 and bounded 16-byte `Section::metrics` trailer reporting
-per-CPI raw selection and shadow-probe delta-CCR), OFDM reference
+per-CPI raw selection and shadow-probe delta-CCR), US FM & NRSC-5 HD Radio
+reference conditioning (`core/GpuFmHdReference.private.h`, config trailer at
+`fmHdOffset = configBytes - 896` and 32-byte `Section::metrics` scalar trailer
+reporting per-CPI `applied`, active HD subband mask, peak HD SNR, and before/after
+analog AM envelope variance), OFDM reference
 conditioning (`core/GpuOfdmReference.private.h`), Sliding ECA
 (`core/GpuSlidingEca.private.h`), Sparse ECA-CD
 (`core/GpuSparseEcaCd.private.h`), ATSC remodulation whitening/sync-blanking/raw-clutter

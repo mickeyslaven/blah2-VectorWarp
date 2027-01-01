@@ -75,6 +75,12 @@ struct ResidentFrameOutputs {
   ClutterEnergy* clutterEnergy=nullptr;
   struct ClutterGuard { bool usedRaw=false; bool deltaValid=false; double deltaCcrDb=0; };
   ClutterGuard* clutterGuard=nullptr;
+  struct FmHdMetrics {
+    bool available=false, applied=false, detailed=false, hdPeakSnrValid=false;
+    uint8_t activeSubbandMask=0;
+    double analogAmVarBefore=0, analogAmVarAfter=0, hdPeakSnrDb=0;
+  };
+  FmHdMetrics* fmHdMetrics=nullptr;
   conditioning::AtscPilotReceipt::Words* atscPilot=nullptr;
 };
 namespace gpu_resident {
@@ -1301,6 +1307,7 @@ public:
   conditioning::AtscPilotReceipt::Words atscPilot{};
   ResidentFrameOutputs::ClutterEnergy clutterEnergy{};
   ResidentFrameOutputs::ClutterGuard clutterGuard{};
+  ResidentFrameOutputs::FmHdMetrics fmHdMetrics{};
  };
  struct CanonicalInput {
   Context& context;
@@ -1414,7 +1421,7 @@ private:
   const ResidentFrameConfig& config;
   std::shared_ptr<ClutterPipeline> clutter;
   std::shared_ptr<Buffer> canonical,fused,fusedReal,presentationBuffer;
-  std::unique_ptr<Buffer> deviceCanonical,selectedComplex,selectedComplexReadback,fusedReadback,status,statusReadback,atscStateReadback,energyPartials,fusionWeights,fusionWeightsUpload,refinementWeights,refinementWeightsUpload,postprocessInlineStaging,probeStatus,probeReadback;
+  std::unique_ptr<Buffer> deviceCanonical,selectedComplex,selectedComplexReadback,fusedReadback,status,statusReadback,atscStateReadback,fmHdScalarsReadback,energyPartials,fusionWeights,fusionWeightsUpload,refinementWeights,refinementWeightsUpload,postprocessInlineStaging,probeStatus,probeReadback;
   gpu_postprocess::Stage::InlineStagingLayout inlineStagingLayout{};
   std::unique_ptr<Buffer> replayRaw,replayReference,replayBank;
   // Stage descriptors/plans die before the canonical and borrowed native storage.
@@ -1505,6 +1512,8 @@ private:
    referenceStage->bind(radarInput(),std::move(sharedAtsc),std::move(sharedRemodScratch));
    if(!owner.canonical_&&referenceStage->atscState())
     atscStateReadback=std::make_unique<Buffer>(context,sizeof(conditioning::AtscPilotReceipt::Words),host,preferred);
+   if(!owner.canonical_&&referenceStage->fmHdScalars())
+    fmHdScalarsReadback=std::make_unique<Buffer>(context,uint64_t(gpu_reference::FmHdReferenceStage::kScalarWords)*4ull,host,preferred);
    Buffer* referenceInput=&referenceStage->referenceBuffer();
    referenceCast=std::make_unique<Kernel>(context,gpu_resident::referenceSource,
      std::vector<Buffer*>{referenceInput,&clutter->residentReference(),status.get(),energyPartials.get()});
@@ -1711,6 +1720,10 @@ private:
     if(atscStateReadback){
      VkBufferCopy atscCopy{0,0,atscStateReadback->bytes};
      vkCmdCopyBuffer(command,referenceStage->atscState()->handle,atscStateReadback->handle,1,&atscCopy);
+    }
+    if(fmHdScalarsReadback){
+     VkBufferCopy fmCopy{0,0,fmHdScalarsReadback->bytes};
+     vkCmdCopyBuffer(command,referenceStage->fmHdScalars()->handle,fmHdScalarsReadback->handle,1,&fmCopy);
     }
     gpu_resident::hostRead(command);
    }
@@ -2336,8 +2349,9 @@ public:
     }
     candidateMerge_=std::make_unique<gpu_candidate_merge::Stage>(context_,*work_->postprocessStage,
      canonical_->detectionCapacity,canonical_->familyCapacity,std::move(sharedMw),std::move(sharedMo));
+    const uint64_t fmHdReadbackBytes=config_.reference.fmHdConditioning.enabled?uint64_t(gpu_reference::FmHdReferenceStage::kScalarWords)*4ull:0;
     const uint64_t presReadbackBytes=config_.publishPresentationMap?uint64_t(gpu_resident::presentationGeometry(g.doppler,g.delays).totalWords)*4:0;
-    const uint64_t readbackBytes=canonical_gpu_detections::bytes(canonical_->detectionCapacity)+gpu_candidate_merge::Stage::accountingBytes+21*4+((config_.reference.atscPilotAided||config_.reference.atscRemodulation)?sizeof(conditioning::AtscPilotReceipt::Words):0)+gpu_resident::words*4+presReadbackBytes;
+    const uint64_t readbackBytes=canonical_gpu_detections::bytes(canonical_->detectionCapacity)+gpu_candidate_merge::Stage::accountingBytes+21*4+((config_.reference.atscPilotAided||config_.reference.atscRemodulation)?sizeof(conditioning::AtscPilotReceipt::Words):0)+gpu_resident::words*4+fmHdReadbackBytes+presReadbackBytes;
     detectionReadback_=sharedPool_?sharedPool_->getBuffer(sharedPool_->detectionReadbacks,context_,readbackBytes,
      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT):
      std::make_shared<Buffer>(context_,readbackBytes,
@@ -2907,13 +2921,16 @@ private:
   constexpr uint32_t eligibilityBytes=21*4;
   auto* atsc=work_->referenceStage->atscState();
   const uint64_t atscBytes=atsc?sizeof(CanonicalProducts::atscPilot):0;
+  auto* fmHd=work_->referenceStage->fmHdScalars();
+  const uint64_t fmHdBytes=fmHd?uint64_t(gpu_reference::FmHdReferenceStage::kScalarWords)*4ull:0;
   constexpr uint64_t statusBytes=gpu_resident::words*4;
   const uint64_t presBytes=work_->presentationBuffer?work_->presentationBuffer->bytes:0;
   const uint64_t offAcc=0;
   const uint64_t offElig=offAcc+accountingBytes;
   const uint64_t offAtsc=offElig+eligibilityBytes;
   const uint64_t offStatus=offAtsc+atscBytes;
-  const uint64_t offPres=offStatus+statusBytes;
+  const uint64_t offFmHd=offStatus+statusBytes;
+  const uint64_t offPres=offFmHd+fmHdBytes;
   const uint64_t offDet=offPres+presBytes;
   const uint64_t detCapBytes=candidateMerge_->outputBuffer().bytes;
   const uint64_t detPreCopyBytes=std::min<uint64_t>(detCapBytes,65536u);
@@ -2930,6 +2947,8 @@ private:
      vkCmdCopyBuffer(cb,atsc->handle,detectionReadback_->handle,1,&transfer);}
     const VkBufferCopy statusCopy{0,offStatus,statusBytes};
     vkCmdCopyBuffer(cb,work_->status->handle,detectionReadback_->handle,1,&statusCopy);
+    if(fmHd){const VkBufferCopy fmCopy{0,offFmHd,fmHdBytes};
+     vkCmdCopyBuffer(cb,fmHd->handle,detectionReadback_->handle,1,&fmCopy);}
     if(work_->presentationBuffer){
      const VkBufferCopy presCopy{0,offPres,presBytes};
      vkCmdCopyBuffer(cb,work_->presentationBuffer->handle,detectionReadback_->handle,1,&presCopy);
@@ -2960,13 +2979,14 @@ private:
   products.measurements=tracker_->copyPreparedMeasurementRecords();
   const uint32_t count=tracker_->evidencePrepared()[19];
   const uint64_t bytes=canonical_gpu_detections::bytes(count);
-  const uint64_t publishedBytes=bytes+accountingBytes+eligibilityBytes+atscBytes+statusBytes+presBytes;
+  const uint64_t publishedBytes=bytes+accountingBytes+eligibilityBytes+atscBytes+statusBytes+fmHdBytes+presBytes;
   if(publishedBytes>detectionReadback_->bytes)throw ClutterRejected("Canonical detector prefix exceeds publication capacity");
   const uint32_t* words=nullptr;
   const uint32_t* accWords=nullptr;
   const uint32_t* q=nullptr;
   const uint32_t* atscWords=nullptr;
   const uint32_t* statusWordsPtr=nullptr;
+  const uint32_t* fmHdWords=nullptr;
   const uint32_t* pw=nullptr;
   if(batchPub){
    if(bytes>detPreCopyBytes){
@@ -2981,6 +3001,7 @@ private:
    q=base+offElig/4;
    atscWords=base+offAtsc/4;
    statusWordsPtr=base+offStatus/4;
+   fmHdWords=fmHd?(base+offFmHd/4):nullptr;
    pw=base+offPres/4;
    words=base+offDet/4;
   }else{
@@ -2995,8 +3016,10 @@ private:
      vkCmdCopyBuffer(cb,atsc->handle,detectionReadback_->handle,1,&transfer);}
     const VkBufferCopy statusCopy{0,bytes+accountingBytes+eligibilityBytes+atscBytes,statusBytes};
     vkCmdCopyBuffer(cb,work_->status->handle,detectionReadback_->handle,1,&statusCopy);
+    if(fmHd){const VkBufferCopy fmCopy{0,bytes+accountingBytes+eligibilityBytes+atscBytes+statusBytes,fmHdBytes};
+     vkCmdCopyBuffer(cb,fmHd->handle,detectionReadback_->handle,1,&fmCopy);}
     if(work_->presentationBuffer){
-     const VkBufferCopy presCopy{0,bytes+accountingBytes+eligibilityBytes+atscBytes+statusBytes,presBytes};
+     const VkBufferCopy presCopy{0,bytes+accountingBytes+eligibilityBytes+atscBytes+statusBytes+fmHdBytes,presBytes};
      vkCmdCopyBuffer(cb,work_->presentationBuffer->handle,detectionReadback_->handle,1,&presCopy);
     }
    },true);
@@ -3006,12 +3029,18 @@ private:
    q=words+(bytes+accountingBytes)/4;
    atscWords=q+eligibilityBytes/4;
    statusWordsPtr=words+(bytes+accountingBytes+eligibilityBytes+atscBytes)/4;
-   pw=words+(bytes+accountingBytes+eligibilityBytes+atscBytes+statusBytes)/4;
+   fmHdWords=fmHd?(words+(bytes+accountingBytes+eligibilityBytes+atscBytes+statusBytes)/4):nullptr;
+   pw=words+(bytes+accountingBytes+eligibilityBytes+atscBytes+statusBytes+fmHdBytes)/4;
   }
   if(words[0]!=canonical_gpu_detections::schema||words[1]||words[2]!=count)
    throw ClutterRejected("Canonical detector and tracker accepted different final products");
   std::memcpy(products.accounting.data(),accWords,accountingBytes);
   if(atsc)std::copy_n(atscWords,products.atscPilot.size(),products.atscPilot.begin());
+  if(fmHdWords){
+   const auto dm=gpu_reference::FmHdReferenceStage::decodeScalars(fmHdWords,gpu_reference::FmHdReferenceStage::kScalarWords);
+   products.fmHdMetrics={true,dm.applied,dm.detailed,dm.hdPeakSnrValid,dm.activeSubbandMask,
+    dm.analogAmVarBefore,dm.analogAmVarAfter,dm.hdPeakSnrDb};
+  }
   std::array<uint32_t,gpu_resident::words> residentStatus{};
   std::memcpy(residentStatus.data(),statusWordsPtr,statusBytes);
   products.clutterEnergy=gpu_resident::decodeClutterEnergy(residentStatus);
@@ -3374,6 +3403,13 @@ private:
    if(out.atscPilot&&work_->atscStateReadback){
     work_->atscStateReadback->invalidate(0,work_->atscStateReadback->bytes);
     std::memcpy(out.atscPilot->data(),work_->atscStateReadback->mapped,sizeof(*out.atscPilot));
+   }
+   if(out.fmHdMetrics&&work_->fmHdScalarsReadback){
+    work_->fmHdScalarsReadback->invalidate(0,work_->fmHdScalarsReadback->bytes);
+    const auto* w=static_cast<const uint32_t*>(work_->fmHdScalarsReadback->mapped);
+    const auto dm=gpu_reference::FmHdReferenceStage::decodeScalars(w,gpu_reference::FmHdReferenceStage::kScalarWords);
+    *out.fmHdMetrics={true,dm.applied,dm.detailed,dm.hdPeakSnrValid,dm.activeSubbandMask,
+     dm.analogAmVarBefore,dm.analogAmVarAfter,dm.hdPeakSnrDb};
    }
    evidenceHostResultMs_=wall;
    hostTiming_.finish();

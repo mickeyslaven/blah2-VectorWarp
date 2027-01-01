@@ -17,13 +17,22 @@ test('coordinator role requires an explicit portable declaration', () => {
   assert.throws(() => nodeRole({VECTORWARP_NODE_ROLE: 'typo'}), /Invalid/);
 });
 
-test('node capabilities distinguish offline ATSC diagnostics from live raw selection', () => {
+test('node capabilities accurately advertise live ATSC 1.0, FM/HD, OFDM, and rejected ATSC 3.0 modes', () => {
   const processing = nodeCapabilities().processing;
-  assert.deepEqual(processing.atsc_reference_modes, ['automatic', 'raw']);
-  assert.deepEqual(processing.atsc_replay_reference_modes, ['automatic', 'raw', 'pilot_aided']);
-  assert.equal(processing.reference_reconstruction.atsc_8vsb.live_selectable, false);
-  assert.equal(processing.reference_reconstruction.atsc_8vsb.status, 'experimental-offline');
+  assert.deepEqual(processing.atsc_reference_modes, ['automatic', 'raw', 'pilot_aided', 'atsc_remodulation']);
+  assert.deepEqual(processing.atsc_replay_reference_modes, ['automatic', 'raw', 'pilot_aided', 'atsc_remodulation']);
+  assert.deepEqual(processing.atsc3_reference_modes, ['automatic', 'raw']);
+  assert.equal(processing.atsc_decision_directed_available, false);
+  assert.equal(processing.fm_hd_reference_available, true);
+  assert.equal(processing.ofdm_reference_available, true);
+  assert.equal(processing.reference_reconstruction.atsc_8vsb.live_selectable, true);
+  assert.equal(processing.reference_reconstruction.atsc_8vsb.status, 'live-supported');
+  assert.equal(processing.reference_reconstruction.atsc_8vsb.full_reconstruction_live_selectable, true);
+  assert.equal(processing.reference_reconstruction.fm_hd_radio.live_selectable, true);
+  assert.equal(processing.reference_reconstruction.fm_hd_radio.status, 'live-supported');
+  assert.equal(processing.reference_reconstruction.ofdm_generic.live_selectable, true);
   assert.equal(processing.reference_reconstruction.atsc3_ofdm.live_selectable, false);
+  assert.equal(processing.reference_reconstruction.atsc3_ofdm.status, 'experimental-rejected');
 });
 
 test('federation uses the same configured API port as the server', () => {

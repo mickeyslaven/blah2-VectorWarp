@@ -27,7 +27,7 @@ same illuminator.
 | Illuminator | Current backend | Maturity | Live selectable |
 |---|---|---:|---:|
 | Any / custom | Raw coherent IQ | Stable | Yes |
-| FM / HD Radio (NRSC-5) | Live WBFM constant-envelope conditioning (`±100 kHz`) and 6-subband NRSC-5 MP1/MP2/MP3 OFDM sideband equalization (`process.clutter.fm_hd_reference`) on CPU and Vulkan `gpu-resident` with one-click UI presets (`FM` / `FM-HD`), `fm-hd-us` survey band plan, and multi-illuminator `fm_hd_reference` telemetry (full per-frame subband/AM metrics on CPU; stage-active status without scalar readback on Vulkan `gpu-resident`); legacy `experimental_fm_reference_quality_filter` retained | Live supported (CPU + GPU) | Yes |
+| FM / HD Radio (NRSC-5) | Live WBFM constant-envelope conditioning (`±100 kHz`) and 6-subband NRSC-5 MP1/MP2/MP3 OFDM sideband equalization (`process.clutter.fm_hd_reference`) on CPU and Vulkan `gpu-resident` with one-click UI presets (`FM` / `FM-HD`), `fm-hd-us` survey band plan, and full per-frame subband/SNR/AM-variance `fm_hd_reference` telemetry on both CPU and Vulkan `gpu-resident`; legacy `experimental_fm_reference_quality_filter` retained | Live supported (CPU + GPU) | Yes |
 | ATSC 1.0 8-VSB | Live `pilot_aided` (default under `automatic`) and full 8-VSB `atsc_remodulation` (`atsc_remod`, `output_sample_rate_hz >= 6 MHz`, with `AtscClutterReferenceGuard`, optional sync blanking, and whitening) on CPU and Vulkan GPU | Live supported | Yes |
 | ATSC 3.0 / wideband OFDM | Standards-specific ATSC 3.0 bootstrap/L1/PLP decoding was removed after losing to raw control (`effective_mode: raw`, `reason: atsc3_reconstruction_not_qualified`); opt-in modulation-agnostic OFDM reference conditioning (`process.clutter.ofdm_reference`) is live-available on CPU and Vulkan GPU | ATSC 3.0 synthesis rejected; OFDM conditioning opt-in | Raw (ATSC 3.0 mode) / Yes (opt-in OFDM conditioning) |
 | DAB | OFDM null-symbol/PRS timing and decision-directed regeneration | Experimental, not implemented | No |
@@ -40,12 +40,11 @@ same illuminator.
 live radar. A backend becomes selectable only after synthetic standards vectors,
 redistributable oracle comparison, real recorded IQ, identical held-out CAF and
 clutter scoring, discontinuity/fallback tests, cadence benchmarks, and CPU/GPU
-equivalence where applicable. `GET /api/federation/capabilities` publishes a
-receiver-neutral `processing.reference_reconstruction` summary (note that its
-static schema currently still advertises conservative `atsc_reference_modes:
-["automatic", "raw"]` and `atsc_8vsb.live_selectable: false`, whereas runtime
-lane admission in `api/config-manager.js` and the native processor accepts live
-`pilot_aided` and `atsc_remodulation` on dedicated ATSC 1.0 lanes).
+equivalence where applicable. `GET /api/federation/capabilities` publishes a receiver-neutral
+`processing.reference_reconstruction` summary advertising live ATSC 1.0
+(`pilot_aided` and `atsc_remodulation`), live FM & NRSC-5 HD Radio
+(`fm_hd_radio`), opt-in modulation-agnostic OFDM conditioning (`ofdm_generic`),
+and rejected ATSC 3.0 synthesis (`atsc3_ofdm.live_selectable: false`).
 
 Any future ATSC 3.0 startup acquisition may cache a stable FFT/guard/L1 profile and avoid
 repeating a blind search in the CPI hot path. It cannot cache the transmitted

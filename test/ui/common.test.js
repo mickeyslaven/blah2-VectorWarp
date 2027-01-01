@@ -696,12 +696,12 @@ function page(origin, apiOrigin = origin) {
   assert.equal(badge.textContent, 'FM + NRSC-5 HD Radio stage (GPU-resident) · raw clutter cancellation');
 
   liveFmStatus = {configured: true, applied: true, status: 'applied', metrics_available: true,
-    requested_mode: 'fm_hd', mode: 'fm_hd', hd_rate_eligible: true, hd_active_subbands: 6, remodulate_eca: false, backend: 'cpu'};
+    requested_mode: 'fm_hd', mode: 'fm_hd', hd_rate_eligible: true, hd_active_subbands: 6, remodulate_eca: false, backend: 'gpu-resident'};
   await fmCtx.refreshLiveStatus();
   assert.equal(badge.textContent, 'FM + NRSC-5 HD Radio active (6/6 HD subbands) · raw clutter cancellation');
 
   liveFmStatus = {configured: true, applied: true, status: 'applied', metrics_available: true,
-    requested_mode: 'fm_hd', mode: 'fm_analog', hd_rate_eligible: true, hd_active_subbands: 0, remodulate_eca: false, backend: 'cpu'};
+    requested_mode: 'fm_hd', mode: 'fm_analog', hd_rate_eligible: true, hd_active_subbands: 0, remodulate_eca: false, backend: 'gpu-resident'};
   await fmCtx.refreshLiveStatus();
   assert.equal(badge.textContent, 'Analog FM active (0/6 HD subbands detected) · raw clutter cancellation');
 
@@ -710,6 +710,58 @@ function page(origin, apiOrigin = origin) {
   await fmCtx.refreshLiveStatus();
   assert.equal(badge.textContent, 'FM/HD reference passthrough · raw reference');
   fmDom.window.close();
+
+  // ATSC live reference badge recognizes live pilot_aided, atsc_remodulation (with clutter guard), and ATSC 3.0 raw reason.
+  const atscDom = new JSDOM('<!doctype html><body data-radar-view="live"><div id="live-status"></div><div class="radar-toolbar"></div></body>', {url: 'http://radar.local/'});
+  Object.defineProperty(atscDom.window.document, 'hidden', {value: false, configurable: true});
+  const atscLoc = new URL('http://radar.local/');
+  const atscSession = new Map([['vectorwarp-node', 'local']]);
+  const atscLocal = new Map();
+  let liveAtscRef = {requested_mode: 'automatic', effective_mode: 'pilot_aided', reason: 'qualified_pilot_projection'};
+  const atscWindow = {
+    location: {get href() { return atscLoc.href; }, get pathname() { return atscLoc.pathname; }, get search() { return atscLoc.search; },
+      get origin() { return atscLoc.origin; }, get protocol() { return atscLoc.protocol; }, get hostname() { return atscLoc.hostname; }, get port() { return atscLoc.port; }},
+    innerWidth: 1280, setTimeout, clearTimeout,
+    history: {pushState() {}, replaceState() {}},
+    localStorage: {getItem: k => atscLocal.get(k) ?? null, setItem: (k, v) => atscLocal.set(k, String(v))},
+    sessionStorage: {getItem: k => atscSession.get(k) ?? null, setItem: (k, v) => atscSession.set(k, String(v))},
+    addEventListener: (type, fn) => atscDom.window.addEventListener(type, fn),
+    dispatchEvent: event => atscDom.window.dispatchEvent(event)
+  };
+  const atscCtx = vm.createContext({
+    console, URL, URLSearchParams, AbortController, setTimeout, clearTimeout,
+    CustomEvent: atscDom.window.CustomEvent, Event: atscDom.window.Event,
+    document: atscDom.window.document, window: atscWindow,
+    fetch: async target => {
+      const parsed = new URL(target, 'http://radar.local');
+      const ok = payload => ({ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload)});
+      if (parsed.pathname === '/api/illuminators/live') return ok({enabled: true, primary: 'ATSC-527', illuminators: [
+        {id: 'ATSC-527', standard: 'ATSC-1.0', atsc_reference_mode: 'automatic', frequency_hz: 527000000, output_sample_rate_hz: 6144000, atsc_reference: liveAtscRef}
+      ]});
+      if (parsed.pathname === '/api/federation/nodes') return ok({nodes: [{id: 'local', label: 'Local', local: true}]});
+      if (parsed.pathname === '/api/system/status') return ok({serverId: 'test', radar: 'receiving', laneHealth: [
+        {id: 'ATSC-527', atsc_reference: liveAtscRef}
+      ]});
+      return ok({});
+    }
+  });
+  vm.runInContext(fs.readFileSync(require.resolve('../../html/js/common.js'), 'utf8'), atscCtx);
+  await atscCtx.initializeIlluminatorDisplay();
+  const atscBadge = atscDom.window.document.querySelector('.atsc-reference-status');
+  assert.equal(atscBadge.textContent, 'ATSC pilot projected · raw clutter cancellation');
+
+  liveAtscRef = {requested_mode: 'atsc_remodulation', effective_mode: 'atsc_remodulation', reason: 'qualified_atsc_full_remodulation', clutter_guard_used_raw: true};
+  await atscCtx.refreshLiveStatus();
+  assert.equal(atscBadge.textContent, 'ATSC 8-VSB remodulation active · raw clutter guard');
+
+  liveAtscRef = {requested_mode: 'atsc_remodulation', effective_mode: 'atsc_remodulation', reason: 'qualified_atsc_full_remodulation', clutter_guard_used_raw: false};
+  await atscCtx.refreshLiveStatus();
+  assert.equal(atscBadge.textContent, 'ATSC 8-VSB remodulation active · remodulated reference');
+
+  liveAtscRef = {requested_mode: 'automatic', effective_mode: 'raw', reason: 'atsc3_reconstruction_not_qualified'};
+  await atscCtx.refreshLiveStatus();
+  assert.equal(atscBadge.textContent, 'Automatic reference: raw reference (ATSC 3.0)');
+  atscDom.window.close();
 
   console.log('API discovery, proxy/hostname/IPv6 routing, body timeout, unified scope selector, FDIR status and service freshness tests passed.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

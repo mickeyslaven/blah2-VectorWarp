@@ -327,6 +327,9 @@ struct OutputViews {
  double clutterRefMean=0,clutterPreMean=0,clutterPostMean=0;
  bool clutterGuardUsedRaw=false,clutterGuardDeltaValid=false;
  double clutterGuardDeltaCcrDb=0;
+ bool fmHdMetricsAvailable=false,fmHdApplied=false,fmHdDetailed=false,fmHdPeakSnrValid=false;
+ uint8_t fmHdActiveSubbandMask=0;
+ double fmHdAnalogAmVarBefore=0,fmHdAnalogAmVarAfter=0,fmHdPeakSnrDb=0;
  Token trackerToken{};
  bool trackerNoOp=false;
  TrackerFrameDiagnostics trackerDiagnostics{};

@@ -236,7 +236,33 @@ void runParityCase(blah2::Context& ctx,
   const auto gpuCaf = downloadComplex(ctx, stage.ambiguityOutputBuffer(), n);
   const auto gpuEca = downloadComplex(ctx, stage.clutterOutputBuffer(), n);
 
+  // Download and verify GPU-resident scalar metrics against CPU FmHdReferenceConditioner::Metrics.
+  std::vector<uint32_t> scalarWords(blah2::gpu_reference::FmHdReferenceStage::kScalarWords, 0u);
+  {
+    constexpr auto hostVis = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+    constexpr auto hostPref = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+    const uint64_t sBytes = uint64_t(scalarWords.size()) * sizeof(uint32_t);
+    blah2::Buffer stageBuf(ctx, sBytes, hostVis, hostPref);
+    blah2::gpu_reference::CommandOwner rcmd(ctx);
+    rcmd.allocate();
+    VkCommandBufferBeginInfo rbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    blah2::check(vkBeginCommandBuffer(rcmd.command, &rbi), "fmhd scalar readback begin");
+    VkBufferCopy cp{0, 0, sBytes};
+    vkCmdCopyBuffer(rcmd.command, stage.scalarsBuffer().handle, stageBuf.handle, 1, &cp);
+    blah2::barrier(rcmd.command);
+    blah2::check(vkEndCommandBuffer(rcmd.command), "fmhd scalar readback end");
+    blah2::gpu_reference::submitAndWait(ctx, rcmd.command, "fmhd scalar readback");
+    stageBuf.invalidate(0, sBytes);
+    std::memcpy(scalarWords.data(), stageBuf.mapped, size_t(sBytes));
+  }
+  const auto gm = blah2::gpu_reference::FmHdReferenceStage::decodeScalars(scalarWords.data(), scalarWords.size());
+  require(gm.detailed, label + ": GPU FM/HD scalar metrics not marked detailed");
+  require(gm.applied == m.applied, label + ": GPU FM/HD applied scalar mismatch");
+
   if (expectFailClosed) {
+    require(gm.activeSubbandMask == 0u && !gm.hdPeakSnrValid &&
+            gm.analogAmVarBefore == 0.0 && gm.analogAmVarAfter == 0.0,
+            label + ": fail-closed GPU scalar metrics not zeroed");
     require(gpuCaf.size() == input.size() && gpuEca.size() == input.size(), label + ": fail-closed size");
     for (std::size_t i = 0; i < n; ++i) {
       const bool inNan = std::isnan(input[i].real()) || std::isnan(input[i].imag());
@@ -246,9 +272,33 @@ void runParityCase(blah2::Context& ctx,
         require(gpuCaf[i] == input[i] && gpuEca[i] == input[i], label + ": exact passthrough mismatch");
       }
     }
-    std::cout << "[PASS] " << label << " (fail-closed exact passthrough)\n";
+    std::cout << "[PASS] " << label << " (fail-closed exact passthrough + zeroed scalars)\n";
     return;
   }
+
+  require(gm.activeSubbandMask == m.activeSubbandMask,
+          label + ": GPU activeSubbandMask mismatch cpu=" + std::to_string(m.activeSubbandMask) +
+          " gpu=" + std::to_string(gm.activeSubbandMask));
+  double cpuPeakSnr = -100.0;
+  bool cpuAnySnr = false;
+  for (uint32_t b = 0u; b < 6u; ++b) {
+    if (m.activeSubbandMask & (1u << b)) {
+      cpuPeakSnr = cpuAnySnr ? std::max(cpuPeakSnr, m.subbandSnrDb[b]) : m.subbandSnrDb[b];
+      cpuAnySnr = true;
+    }
+  }
+  require(gm.hdPeakSnrValid == cpuAnySnr, label + ": GPU hdPeakSnrValid mismatch");
+  if (cpuAnySnr) {
+    require(std::abs(gm.hdPeakSnrDb - cpuPeakSnr) <= 0.15,
+            label + ": GPU hdPeakSnrDb mismatch cpu=" + std::to_string(cpuPeakSnr) +
+            " gpu=" + std::to_string(gm.hdPeakSnrDb));
+  }
+  require(std::abs(gm.analogAmVarBefore - m.analogEnvelopeVarianceBefore) <= 1e-4,
+          label + ": GPU analogAmVarBefore mismatch cpu=" + std::to_string(m.analogEnvelopeVarianceBefore) +
+          " gpu=" + std::to_string(gm.analogAmVarBefore));
+  require(std::abs(gm.analogAmVarAfter - m.analogEnvelopeVarianceAfter) <= 1e-4,
+          label + ": GPU analogAmVarAfter mismatch cpu=" + std::to_string(m.analogEnvelopeVarianceAfter) +
+          " gpu=" + std::to_string(gm.analogAmVarAfter));
 
   const double cafErr = relativeL2Error(cpuCaf, gpuCaf);
   const double ecaErr = relativeL2Error(cpuEca, gpuEca);
